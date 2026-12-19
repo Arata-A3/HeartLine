@@ -219,6 +219,35 @@ await test('会いに行くと時間が進み、贈り物で好きなものな�
     assert(r.fp2 - r.fp1 === r.want && !r.items.sweets && r.period === 1 && r.visited && r.btnOff, JSON.stringify(r));
 });
 
+await test('会いに行って想いを伝えられる。仲良しでは断られ、友人なら恋人になる', async () => {
+    const r = await evaluate(`
+        meet('seil');
+        const c = state.chat.seil;
+        const go = () => {
+            state.period = 0; c.visitedDay = 0; state.items = {};
+            ui.tab = 'town'; ui.chat = null; render();
+            document.querySelector('[data-visit="seil"]').click();
+            document.querySelector('#scene-choices [data-choice="1"]').click();
+            document.querySelector('#scene-choices [data-next]').click();
+            const labels = [...document.querySelectorAll('#scene-choices button')].map(b => b.textContent);
+            document.querySelector('#scene-choices [data-choice="0"]').click();   // 想いを伝える
+            document.querySelector('#scene-choices [data-choice="0"]').click();   // あなたが好きです
+            const text = document.querySelector('#scene-text').textContent;
+            ${PLAY_SCENE}
+            return { labels, text };
+        };
+        c.love = 0; c.ex = 0; c.askAt = 0; c.fp = 35;
+        const a = go();
+        const refused = !c.love && c.askAt > now() && !canAsk('seil');
+        c.fp = 65; c.askAt = 0;
+        const gold = state.gold;
+        const b = go();
+        return { a, b, refused, love: c.love, gold: state.gold - gold, hidden: !canAsk('seil'), no: fill(PEOPLE.seil.askLines.no), yes: fill(PEOPLE.seil.askLines.yes) };
+    `);
+    assert(r.a.labels[0] === '想いを伝える' && r.a.text === r.no && r.refused, JSON.stringify(r));
+    assert(r.love === 1 && r.b.text === r.yes && r.hidden, JSON.stringify(r));
+});
+
 await test('市場で買える。お金が足りないと買えない', async () => {
     const r = await evaluate(`
         state.gold = 25; state.items = {};
@@ -235,7 +264,7 @@ await test('市場で買える。お金が足りないと買えない', async ()
 await test('特典が効く: リディアで配達の報酬、セイルで値引き', async () => {
     const r = await evaluate(`
         state.chat.lydia.fp = 60; state.chat.lydia.love = 0; state.chat.lydia.ex = 0;
-        state.chat.seil.fp = 30; state.chat.seil.ex = 0;
+        state.chat.seil.fp = 30; state.chat.seil.ex = 0; state.chat.seil.love = 0;
         return { pay: workPay(), price: itemPrice('hairpin') };
     `);
     assert(r.pay === 39 && r.price === 108, JSON.stringify(r));

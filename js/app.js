@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.0';
+const APP_VERSION = '1.1';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 
@@ -22,6 +22,9 @@ const LEVEL_GOLD = [0, 30, 60, 100, 160];
 const LOVE_GOLD = 300;
 const TALK_GAP = [1, 3];       // 雑談の間隔（時間帯の数）
 const CONFESS_WAIT = 8;        // 告白を待ってもらってから、また届くまで（時間帯の数）
+const ASK_OPEN = 2;            // こちらから想いを伝えられる段階
+const ASK_OK = 3;              // 想いを受け入れてもらえる段階
+const ASK_WAIT = 8;            // 断られてから、また伝えられるまで（時間帯の数）
 const NAG_AFTER = 2;           // 返事をしないと追いメッセージが届くまで（時間帯の数）
 const LOG_MAX = 80;
 const DIALOG_GUARD_MS = 400;
@@ -77,7 +80,7 @@ function defaultState() {
 function defaultChat() {
     return {
         log: [], unread: 0, fp: 0, love: 0, ex: 0,
-        talk: null, talkAt: 0, waitSince: 0, used: {}, confessAt: 0,
+        talk: null, talkAt: 0, waitSince: 0, used: {}, confessAt: 0, askAt: 0,
         nagN: 0, gifted: 0, loveGiftDone: 0, visitedDay: 0, lastSeq: 0,
     };
 }
@@ -340,17 +343,31 @@ function visit(id) {
     const P = PEOPLE[id];
     const pool = c.ex ? 'exMeets' : c.love ? 'loveMeets' : 'meets';
     const [line, choices, like] = P[pool][pickFrom(c, id, pool)];
-    const giftStep = () => {
+    // 話のあとに、贈り物を渡す・想いを伝えるを選べる。どちらも一度ずつ
+    const giftStep = (done = {}) => {
         const keys = Object.keys(state.items).filter(k => state.items[k] > 0);
-        if (!keys.length) return [];
+        const acts = [];
+        if (keys.length && !done.gift) acts.push('gift');
+        if (canAsk(id) && !done.ask) acts.push('ask');
+        if (!acts.length) return [];
+        const label = { gift: '贈り物を渡す', ask: '想いを伝える' };
         return [{
             speaker: P.name, text: '……ほかに、何かある？',
-            choices: ['贈り物を渡す', 'そろそろ帰る'],
-            onChoice: (i) => i === 0 ? [{
-                text: '何を渡そう？',
-                choices: [...keys.map(k => `${ITEMS[k].name}  残り${state.items[k]}`), 'やめておく'],
-                onChoice: (j) => j < keys.length ? giveGift(id, keys[j]) : [],
-            }] : [],
+            choices: [...acts.map(a => label[a]), 'そろそろ帰る'],
+            onChoice: (i) => {
+                const a = acts[i];
+                if (a === 'gift') return [{
+                    text: '何を渡そう？',
+                    choices: [...keys.map(k => `${ITEMS[k].name}  残り${state.items[k]}`), 'やめておく'],
+                    onChoice: (j) => j < keys.length ? [...giveGift(id, keys[j]), ...giftStep({ ...done, gift: 1 })] : giftStep(done),
+                }];
+                if (a === 'ask') return [{
+                    text: c.ex ? 'もう一度、やり直したいと伝えよう。' : '思い切って、気持ちを伝えよう。',
+                    choices: [c.ex ? 'もう一度、そばにいたい' : 'あなたが好きです', 'やっぱりやめておく'],
+                    onChoice: (j) => j === 0 ? askLove(id) : giftStep({ ...done, ask: 1 }),
+                }];
+                return [];
+            },
         }];
     };
     runScene({
@@ -405,17 +422,8 @@ function reply(id, idx) {
     c.nagN = 0;
     if (key === 'confess' || key === 'reunion') {
         if (idx === 0) {
-            c.love = 1;
-            c.ex = 0;
-            c.used = {};
             receive(id, theirText);
-            sys(id, `${P.name}と恋人になった`, 'love');
-            if (!c.loveGiftDone) {
-                c.loveGiftDone = 1;
-                state.gold += LOVE_GOLD;
-                receive(id, P.loveGift, { g: LOVE_GOLD });
-            }
-            toast(`${P.name}と恋人になった`);
+            becomeLovers(id);
         } else {
             receive(id, theirText);
             c.confessAt = now() + CONFESS_WAIT;
@@ -433,6 +441,43 @@ function reply(id, idx) {
     if (ui.chat === id) c.unread = 0;
     saveGame();
     render();
+}
+
+function becomeLovers(id) {
+    const c = state.chat[id];
+    const P = PEOPLE[id];
+    c.love = 1;
+    c.ex = 0;
+    c.used = {};
+    if (c.talk === 'confess' || c.talk === 'reunion') c.talk = null;
+    sys(id, `${P.name}と恋人になった`, 'love');
+    if (!c.loveGiftDone) {
+        c.loveGiftDone = 1;
+        state.gold += LOVE_GOLD;
+        receive(id, P.loveGift, { g: LOVE_GOLD });
+    }
+    toast(`${P.name}と恋人になった`);
+}
+
+function canAsk(id) {
+    const c = state.chat[id];
+    return !c.love && stageOf(c) >= ASK_OPEN && now() >= c.askAt;
+}
+
+// 会いに行った場面で、こちらから想いを伝える
+function askLove(id) {
+    const c = state.chat[id];
+    const P = PEOPLE[id];
+    const ok = stageOf(c) >= ASK_OK;
+    if (ok) {
+        becomeLovers(id);
+        c.talkAt = now() + rand(...TALK_GAP);
+    } else {
+        c.askAt = now() + ASK_WAIT;
+    }
+    const L = P.askLines;
+    const text = c.ex ? (ok ? L.exYes : L.exNo) : (ok ? L.yes : L.no);
+    return [{ speaker: P.name, text: fill(text), mark: ok ? '想いが通じた' : '' }];
 }
 
 function askBreakUp(id) {
