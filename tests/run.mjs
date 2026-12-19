@@ -248,6 +248,63 @@ await test('会いに行って想いを伝えられる。仲良しでは断ら�
     assert(r.love === 1 && r.b.text === r.yes && r.hidden, JSON.stringify(r));
 });
 
+await test('ほかの人と恋人になると、前からの恋人が拗ねて友好度が下がる', async () => {
+    const r = await evaluate(`
+        state.engaged = null;
+        const m = state.chat.mina, s = state.chat.seil;
+        m.love = 1; m.ex = 0; m.fp = 150;
+        s.love = 0; s.ex = 0; s.fp = 65;
+        becomeLovers('seil');
+        const last = m.log.filter(e => e.text).at(-1).text;
+        return { fp: m.fp, last, seil: s.love };
+    `);
+    assert(r.fp === 130 && r.last.includes('セイル') && r.seil === 1, JSON.stringify(r));
+});
+
+await test('仲の深い恋人に指輪を渡すと結末になり、ほかの恋人とは別れる', async () => {
+    const r = await evaluate(`
+        state.engaged = null; state.endings = []; delete state.items.ring;
+        const l = state.chat.lydia, s = state.chat.seil;
+        l.love = 1; l.ex = 0; l.fp = 150; s.love = 1; s.ex = 0;
+        const notYet = ringOnSale();
+        l.fp = 210;
+        state.gold = 2000; state.period = 0; l.visitedDay = 0; state.items = {};
+        ui.tab = 'town'; ui.chat = null; render();
+        document.querySelector('#btn-shop').click();
+        const onSale = !!document.querySelector('[data-buy="ring"]');
+        document.querySelector('[data-buy="ring"]').click();
+        const soldOut = !document.querySelector('[data-buy="ring"]');
+        document.querySelector('#shop-close').click();
+        document.querySelector('[data-visit="lydia"]').click();
+        document.querySelector('#scene-choices [data-choice="1"]').click();
+        document.querySelector('#scene-choices [data-next]').click();
+        const labels = [...document.querySelectorAll('#scene-choices button')].map(b => b.textContent);
+        document.querySelector('#scene-choices [data-choice="0"]').click();
+        document.querySelector('#scene-choices [data-choice="0"]').click();
+        ${PLAY_SCENE}
+        const endOpen = document.querySelector('#ending').open;
+        const title = document.querySelector('#ending-title').textContent;
+        document.querySelector('#ending-continue').click();
+        ui.tab = 'chat'; ui.chat = 'lydia'; render();
+        const noBreak = !document.querySelector('#btn-break');
+        return { notYet, onSale, soldOut, labels, endOpen, title, closed: !document.querySelector('#ending').open, engaged: state.engaged, endings: state.endings,
+            seil: [s.love, s.ex], ring: state.items.ring || 0, noBreak, ask: canAsk('kai'), stage: stageName(l, 'lydia') };
+    `);
+    assert(!r.notYet && r.onSale && r.soldOut && r.labels[0] === '指輪を渡す', JSON.stringify(r));
+    assert(r.endOpen && r.title.includes('リディア') && r.closed && r.engaged === 'lydia' && r.endings.join() === 'lydia', JSON.stringify(r));
+    assert(r.seil.join() === '0,1' && r.ring === 0 && r.noBreak && !r.ask && r.stage === '婚約者', JSON.stringify(r));
+});
+
+await test('人物の画面に、仲の深さに応じた好みの手がかりが出る', async () => {
+    const r = await evaluate(`
+        const k = state.chat.kai; k.love = 0; k.ex = 0; k.fp = 35;
+        ui.tab = 'people'; render();
+        const card = [...document.querySelectorAll('.person')].find(e => e.textContent.includes('カイ'));
+        return card.querySelectorAll('.hints li').length;
+    `);
+    assert(r === 2, String(r));
+});
+
 await test('市場で買える。お金が足りないと買えない', async () => {
     const r = await evaluate(`
         state.gold = 25; state.items = {};
@@ -279,6 +336,14 @@ await test('記録して開き直すと同じ状態に戻る。壊れた記録�
     await open();
     const r = await evaluate(`return { reg: !document.querySelector('#register').hidden, kept: !!localStorage.getItem('heartline_save_corrupted') };`);
     assert(r.reg && r.kept, JSON.stringify(r));
+});
+
+await test('結末のあと、はじめから遊ぶと見た結末は残る', async () => {
+    await evaluate(`state.endings = ['kai']; state.appearance = 'dark'; newGame();`);
+    await sleep(300);
+    await open();
+    const r = await evaluate(`return { reg: !document.querySelector('#register').hidden, endings: state.endings, appearance: state.appearance, met: state.met.length };`);
+    assert(r.reg && r.endings.join() === 'kai' && r.appearance === 'dark' && r.met === 0, JSON.stringify(r));
 });
 
 await test('古い形の記録や足りない項目があっても読める', async () => {

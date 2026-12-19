@@ -20,7 +20,7 @@
 <meta property="og:locale" content="ja_JP">
 <meta name="twitter:card" content="summary">
 <script>try { const a = JSON.parse(localStorage.getItem('heartline_save') || '{}').appearance; if (a === 'light' || a === 'dark') document.documentElement.dataset.theme = a; } catch (e) { }</script>
-<link rel="stylesheet" href="css/style.css?v=1.3">
+<link rel="stylesheet" href="css/style.css?v=1.4">
 </head>
 <body>
 
@@ -76,6 +76,14 @@
     <div class="sheet-body" id="shop-body"></div>
 </dialog>
 
+<dialog id="ending" class="ending">
+    <div class="ending-portrait" id="ending-portrait"></div>
+    <h2 id="ending-title"></h2>
+    <p class="ending-sub" id="ending-sub"></p>
+    <p class="muted small" id="ending-count"></p>
+    <div class="btn-row"><button class="btn" id="ending-new">はじめから遊ぶ</button><button class="btn primary" id="ending-continue">このまま続ける</button></div>
+</dialog>
+
 <dialog id="confirm" class="confirm">
     <p id="confirm-text"></p>
     <div class="btn-row"><button class="btn" id="confirm-cancel">やめる</button><button class="btn primary" id="confirm-ok"></button></div>
@@ -83,8 +91,8 @@
 
 <div id="toast" class="toast" popover="manual" role="status"></div>
 
-<script src="js/version-history.js?v=1.3"></script>
-<script src="js/data.js?v=1.3"></script>
-<script src="js/app.js?v=1.3"></script>
+<script src="js/version-history.js?v=1.4"></script>
+<script src="js/data.js?v=1.4"></script>
+<script src="js/app.js?v=1.4"></script>
 </body>
 </html>

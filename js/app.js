@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.3';
+const APP_VERSION = '1.4';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 
@@ -25,6 +25,8 @@ const CONFESS_WAIT = 8;        // 告白を待ってもらってから、また�
 const ASK_OPEN = 2;            // こちらから想いを伝えられる段階
 const ASK_OK = 3;              // 想いを受け入れてもらえる段階
 const ASK_WAIT = 8;            // 断られてから、また伝えられるまで（時間帯の数）
+const JEALOUS_FP = 20;         // ほかの人と恋人になったときに下がる友好度
+const RING_FP = 200;           // 指輪を渡せるようになる恋人の友好度
 const NAG_AFTER = 2;           // 返事をしないと追いメッセージが届くまで（時間帯の数）
 const LOG_MAX = 80;
 const DIALOG_GUARD_MS = 400;
@@ -55,6 +57,7 @@ const ICON_PATHS = {
     star: 'M12 3.5l2.6 5.3 5.9.9-4.3 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.3-4.1 5.9-.9z',
     pin: 'M12 21s-6.5-5.6-6.5-11a6.5 6.5 0 0 1 13 0c0 5.4-6.5 11-6.5 11zM12 12.3a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z',
     up: 'M12 19V5M6 11l6-6 6 6',
+    down: 'M12 5v14M6 13l6 6 6-6',
     letter: 'M3.5 6h17v12h-17zM3.5 6.5l8.5 6.5 8.5-6.5',
 };
 function icon(name, cls = '') {
@@ -76,7 +79,7 @@ function defaultState() {
         started: false, name: '', gender: 'n',
         day: 1, period: 0, gold: START_GOLD, items: {},
         met: [], chat: {}, seq: 0, workCount: 0,
-        appearance: 'auto',
+        appearance: 'auto', endings: [], engaged: null,
     };
 }
 function defaultChat() {
@@ -131,6 +134,9 @@ function sanitize() {
         state.chat[id] = c;
     });
     if (!['auto', 'light', 'dark'].includes(state.appearance)) state.appearance = 'auto';
+    if (!Array.isArray(state.endings)) state.endings = [];
+    state.endings = [...new Set(state.endings.filter(id => PEOPLE[id]))];
+    if (!state.met.includes(state.engaged)) state.engaged = null;
     if (!['m', 'f', 'n'].includes(state.gender)) state.gender = 'n';
     state.saveVersion = SAVE_VERSION;
 }
@@ -151,7 +157,7 @@ function stageOf(c) {
     STAGES.forEach((st, i) => { if (c.fp >= st.fp) s = i; });
     return s;
 }
-function stageName(c) { return c.love ? '恋人' : STAGES[stageOf(c)].name; }
+function stageName(c, id) { return id && state.engaged === id ? '婚約者' : c.love ? '恋人' : STAGES[stageOf(c)].name; }
 function gauge(c) {   // 次の段階までの割合
     const s = stageOf(c);
     if (s >= 4) return 1;
@@ -248,7 +254,7 @@ function chatTick() {
         const c = state.chat[id];
         const P = PEOPLE[id];
         if (c.talk === null) {
-            if (!c.love && stageOf(c) >= 4 && t >= c.confessAt) {
+            if (!c.love && !state.engaged && stageOf(c) >= 4 && t >= c.confessAt) {
                 deliver(id, c.ex ? 'reunion' : 'confess');
                 arrived.push(id);
             } else if (t >= c.talkAt) {
@@ -347,12 +353,13 @@ function visit(id) {
     const [line, choices, like] = P[pool][pickFrom(c, id, pool)];
     // 話のあとに、贈り物を渡す・想いを伝えるを選べる。どちらも一度ずつ
     const giftStep = (done = {}) => {
-        const keys = Object.keys(state.items).filter(k => state.items[k] > 0);
+        const keys = Object.keys(state.items).filter(k => state.items[k] > 0 && !ITEMS[k].ring);
         const acts = [];
+        if (canRing(id) && !done.ring) acts.push('ring');
         if (keys.length && !done.gift) acts.push('gift');
         if (canAsk(id) && !done.ask) acts.push('ask');
         if (!acts.length) return [];
-        const label = { gift: '贈り物を渡す', ask: '想いを伝える' };
+        const label = { ring: '指輪を渡す', gift: '贈り物を渡す', ask: '想いを伝える' };
         return [{
             speaker: P.name, text: '……ほかに、何かある？',
             choices: [...acts.map(a => label[a]), 'そろそろ帰る'],
@@ -362,6 +369,11 @@ function visit(id) {
                     text: '何を渡そう？',
                     choices: [...keys.map(k => `${ITEMS[k].name}  残り${state.items[k]}`), 'やめておく'],
                     onChoice: (j) => j < keys.length ? [...giveGift(id, keys[j]), ...giftStep({ ...done, gift: 1 })] : giftStep(done),
+                }];
+                if (a === 'ring') return [{
+                    text: 'この人と生きていくと決めて、指輪を渡そう。',
+                    choices: ['指輪を渡す', 'まだやめておく'],
+                    onChoice: (j) => j === 0 ? giveRing(id) : giftStep({ ...done, ring: 1 }),
                 }];
                 if (a === 'ask') return [{
                     text: c.ex ? 'もう一度、やり直したいと伝えよう。' : '思い切って、気持ちを伝えよう。',
@@ -383,7 +395,7 @@ function visit(id) {
                 return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'うれしそう' : '' }, ...giftStep()];
             },
         }],
-        onEnd: () => { nextPeriod(); saveGame(); render(); },
+        onEnd: () => { nextPeriod(); saveGame(); render(); if (ui.ending) showEnding(ui.ending); },
     });
 }
 
@@ -453,6 +465,7 @@ function becomeLovers(id) {
     c.used = {};
     if (c.talk === 'confess' || c.talk === 'reunion') c.talk = null;
     sys(id, `${P.name}と恋人になった`, 'love');
+    jealousy(id);
     if (!c.loveGiftDone) {
         c.loveGiftDone = 1;
         state.gold += LOVE_GOLD;
@@ -461,9 +474,41 @@ function becomeLovers(id) {
     toast(`${P.name}と恋人になった`);
 }
 
+// ほかの恋人が拗ねて、友好度が下がる
+function jealousy(newId) {
+    state.met.forEach(id => {
+        const c = state.chat[id];
+        if (id === newId || !c.love) return;
+        receive(id, fill(PEOPLE[id].jealous).replaceAll('{other}', PEOPLE[newId].name));
+        c.fp = Math.max(0, c.fp - JEALOUS_FP);
+        sys(id, `${PEOPLE[id].name}が拗ねている。友好度が下がった`, 'down');
+    });
+}
+
+function canRing(id) {
+    const c = state.chat[id];
+    return c.love && !state.engaged && c.fp >= RING_FP && state.items.ring > 0;
+}
+function ringOnSale() {
+    return !state.engaged && !state.items.ring && state.met.some(id => state.chat[id].love && state.chat[id].fp >= RING_FP);
+}
+
+// 指輪を渡して一人に決める。ほかの恋人とは別れる
+function giveRing(id) {
+    const P = PEOPLE[id];
+    state.items.ring -= 1;
+    if (state.items.ring <= 0) delete state.items.ring;
+    state.engaged = id;
+    if (!state.endings.includes(id)) state.endings.push(id);
+    state.met.forEach(o => { if (o !== id && state.chat[o].love) breakUp(o); });
+    sys(id, `${P.name}と婚約した`, 'love');
+    ui.ending = id;
+    return P.ending.map(lineStep);
+}
+
 function canAsk(id) {
     const c = state.chat[id];
-    return !c.love && stageOf(c) >= ASK_OPEN && now() >= c.askAt;
+    return !c.love && !state.engaged && stageOf(c) >= ASK_OPEN && now() >= c.askAt;
 }
 
 // 会いに行った場面で、こちらから想いを伝える
@@ -484,7 +529,7 @@ function askLove(id) {
 
 function askBreakUp(id) {
     const c = state.chat[id];
-    if (!c.love || c.talk === 'plead') return;
+    if (!c.love || c.talk === 'plead' || state.engaged === id) return;
     confirmBox(`${PEOPLE[id].name}に別れを告げますか？`, '別れを告げる', () => {
         pushLog(id, { text: '別れよう。', me: 1 });
         if (PEOPLE[id].plead) deliver(id, 'plead');
@@ -559,7 +604,7 @@ function renderTown() {
         const off = night || done;
         return `<button class="row-btn" data-visit="${id}" ${off ? 'disabled' : ''}>
             ${avatar(id)}
-            <span class="row-main"><span class="row-title">${esc(P.place)}</span><span class="row-sub">${esc(P.name)}・${esc(stageName(c))}${c.ex ? '・元恋人' : ''}</span></span>
+            <span class="row-main"><span class="row-title">${esc(P.place)}</span><span class="row-sub">${esc(P.name)}・${esc(stageName(c, id))}${c.ex ? '・元恋人' : ''}</span></span>
             <span class="row-tail">${done ? '今日は会った' : '会いに行く'}</span>
         </button>`;
     }).join('');
@@ -612,7 +657,7 @@ function renderConversation(v, id) {
     const perk = perkValue(id);
     const t = talkData(id, c.talk);
     const logHtml = c.log.map(e => {
-        if (e.sys) return `<div class="sys sys-${e.kind}">${icon(e.kind === 'love' ? 'heart' : e.kind === 'ex' ? 'heartBroken' : 'up')}<span>${esc(e.sys)}</span></div>`;
+        if (e.sys) return `<div class="sys sys-${e.kind}">${icon(e.kind === 'love' ? 'heart' : e.kind === 'ex' ? 'heartBroken' : e.kind === 'down' ? 'down' : 'up')}<span>${esc(e.sys)}</span></div>`;
         const marks = [e.like ? `<span class="mark">${icon('star')}うれしそう</span>` : '', e.g ? `<span class="mark gold">${icon('coin')}${e.g}G 受け取った</span>` : ''].join('');
         return `<div class="msg ${e.me ? 'me' : 'them'}">${e.me ? '' : avatar(id, 'small')}<div class="bubble-wrap"><div class="bubble">${esc(e.text)}</div>${marks}</div></div>`;
     }).join('');
@@ -621,11 +666,11 @@ function renderConversation(v, id) {
             <button class="icon-btn" id="btn-back" aria-label="一覧に戻る">${icon('back')}</button>
             ${avatar(id)}
             <div class="convo-info">
-                <div class="convo-name">${esc(P.name)}<span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}</div>
+                <div class="convo-name">${esc(P.name)}<span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c, id))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}</div>
                 <div class="gauge" role="progressbar" aria-label="次の段階まで" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(gauge(c) * 100)}"><span style="width:${gauge(c) * 100}%"></span></div>
                 <div class="convo-perk">${esc(P.perk.label)}: ${perk > 0 ? esc(P.perk.desc(perk)) : 'まだない'}</div>
             </div>
-            ${c.love && c.talk !== 'plead' ? `<button class="icon-btn" id="btn-break" aria-label="別れを告げる">${icon('heartBroken')}</button>` : ''}
+            ${c.love && c.talk !== 'plead' && state.engaged !== id ? `<button class="icon-btn" id="btn-break" aria-label="別れを告げる">${icon('heartBroken')}</button>` : ''}
         </div>
         <div class="convo-log" id="convo-log">${logHtml}</div>
         <div class="convo-foot">${t ? t[1].map((ch, i) => `<button class="reply-btn" data-reply="${i}">${esc(fill(ch[0]))}</button>`).join('') : `<p class="muted center">${st >= 0 ? '返事を待つ話はない' : ''}</p>`}</div>
@@ -646,16 +691,18 @@ function renderPeople() {
         const st = stageOf(c);
         const perk = perkValue(id);
         const favs = P.favs.map((k, i) => st >= i + 1 || c.love ? esc(ITEMS[k].name) : '？？？').join('、');
-        const next = st < 4 ? `次の「${STAGES[st + 1].name}」まで あと ${STAGES[st + 1].fp - c.fp}` : c.love ? '恋人' : c.ex ? '仲が深まれば、何か届くかも' : '想いが届くかも';
+        const next = st < 4 ? `次の「${STAGES[st + 1].name}」まで あと ${STAGES[st + 1].fp - c.fp}` : state.engaged === id ? '婚約者' : c.love ? (c.fp >= RING_FP ? '指輪を渡せる' : `指輪を渡せるまで あと ${RING_FP - c.fp}`) : c.ex ? '仲が深まれば、何か届くかも' : '想いが届くかも';
+        const hints = P.hints.slice(0, c.love ? P.hints.length : st);
         return `<article class="card person">
             <div class="person-head">${avatar(id, 'large')}<div><div class="person-name">${esc(P.name)}${c.love ? icon('heart', 'love-ic') : ''}</div><div class="muted">${esc(P.role)}</div></div></div>
-            <div class="person-stage"><span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}<span class="muted small">${esc(next)}</span></div>
+            <div class="person-stage"><span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c, id))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}<span class="muted small">${esc(next)}</span></div>
             <div class="gauge"><span style="width:${gauge(c) * 100}%"></span></div>
             <dl>
                 <dt>会える場所</dt><dd>${esc(P.place)}</dd>
                 <dt>好きなもの</dt><dd>${favs}</dd>
                 <dt>${esc(P.perk.label)}</dt><dd>${perk > 0 ? esc(P.perk.desc(perk)) : '仲良くなると効く'}</dd>
             </dl>
+            <div class="hints"><div class="hints-title">${icon('star')}<span>好みの手がかり</span></div>${hints.length ? `<ul>${hints.map(h => `<li>${esc(h)}</li>`).join('')}</ul>` : '<p class="muted small">仲良くなると分かってくる</p>'}</div>
         </article>`;
     }).join('')}</div>`;
 }
@@ -666,7 +713,7 @@ function renderSettings() {
     v.innerHTML = `
         <section class="card">
             <h2 class="sec">配達人の登録票</h2>
-            <dl><dt>名前</dt><dd>${esc(state.name)}</dd><dt>性別</dt><dd>${g}</dd><dt>配達した数</dt><dd>${state.workCount}件</dd></dl>
+            <dl><dt>名前</dt><dd>${esc(state.name)}</dd><dt>性別</dt><dd>${g}</dd><dt>配達した数</dt><dd>${state.workCount}件</dd><dt>見た結末</dt><dd>${state.endings.length ? state.endings.map(id => esc(PEOPLE[id].name)).join('、') : 'まだない'}</dd></dl>
         </section>
         <section class="card">
             <h2 class="sec">画面の明るさ</h2>
@@ -706,10 +753,10 @@ function renderShop() {
     const d = $('#shop-body');
     const disc = perkTotal('shop');
     d.innerHTML = `${disc > 0 ? `<p class="muted small">セイルの口添えで ${Math.round(disc * 100)}% 安くなっている。</p>` : ''}
-        <div class="list">${Object.keys(ITEMS).map(k => {
+        <div class="list">${Object.keys(ITEMS).filter(k => !ITEMS[k].ring || ringOnSale()).map(k => {
             const price = itemPrice(k);
             return `<div class="shop-row">
-                <span class="row-main"><span class="row-title">${esc(ITEMS[k].name)}</span><span class="row-sub">${ITEMS[k].all ? '誰にでも喜ばれる・' : ''}持っている数 ${state.items[k] || 0}</span></span>
+                <span class="row-main"><span class="row-title">${esc(ITEMS[k].name)}</span><span class="row-sub">${ITEMS[k].all ? '誰にでも喜ばれる・' : ''}${ITEMS[k].ring ? '一人に決めた相手に渡す・' : ''}持っている数 ${state.items[k] || 0}</span></span>
                 <button class="btn small" data-buy="${k}" ${state.gold < price ? 'disabled' : ''}>${icon('coin')}<span>${price}G</span></button>
             </div>`;
         }).join('')}</div>`;
@@ -794,6 +841,26 @@ function toast(text) {
     toastTimer = setTimeout(() => { t.classList.remove('show', 'show-fallback'); try { t.hidePopover(); } catch (e) { } }, 2600);
 }
 
+// ---------- 結末 ----------
+
+function showEnding(id) {
+    ui.ending = null;
+    const P = PEOPLE[id];
+    const d = $('#ending');
+    $('#ending-portrait').innerHTML = avatar(id, 'portrait');
+    $('#ending-title').textContent = `${P.name}との結末`;
+    $('#ending-sub').textContent = P.endTitle;
+    $('#ending-count').textContent = `見た結末 ${state.endings.length} / ${Object.keys(PEOPLE).length}`;
+    openDialog(d);
+}
+
+// 見た結末と画面の明るさだけ残して、はじめから遊ぶ
+function newGame() {
+    resetting = true;
+    try { localStorage.setItem(SAVE_KEY, JSON.stringify({ endings: state.endings, appearance: state.appearance })); } catch (e) { }
+    location.reload();
+}
+
 // ---------- 登録 ----------
 
 function showRegister() {
@@ -834,7 +901,9 @@ function setup() {
         render();
         $('main').scrollTop = 0;
     }));
-    ['#scene', '#shop', '#confirm'].forEach(s => setupDialogGuard($(s)));
+    ['#scene', '#shop', '#confirm', '#ending'].forEach(s => setupDialogGuard($(s)));
+    $('#ending-continue').addEventListener('click', () => $('#ending').close());
+    $('#ending-new').addEventListener('click', () => confirmBox('見た結末と画面の明るさだけ残して、はじめから遊びますか？ いまの記録は消えます。', 'はじめから遊ぶ', newGame));
     $('#scene').addEventListener('cancel', (e) => e.preventDefault());   // 場面は Esc で閉じない
     $('#shop-close').addEventListener('click', () => { $('#shop').close(); render(); });
     $('#shop').addEventListener('close', () => render());

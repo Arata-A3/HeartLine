@@ -163,6 +163,7 @@ main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .sys { align-self: center; display: flex; align-items: center; gap: 6px; font-size: 12px; padding: 3px 12px; border-radius: 99px; background: var(--panel2); color: var(--muted); }
 .sys .ic { width: 1.1em; height: 1.1em; }
 .sys-up .ic { color: var(--accent); }
+.sys-down .ic { color: var(--muted); }
 .sys-love { background: var(--love); color: #fff; }
 .sys-ex { background: var(--ex); color: #fff; }
 .convo-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--panel); min-height: 64px; justify-content: center; }
@@ -213,6 +214,20 @@ dialog::backdrop { background: rgba(20, 8, 16, .55); }
 .shop-row .btn { min-width: 84px; color: var(--gold); }
 .confirm { width: min(90vw, 380px); padding: 18px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); }
 .confirm p { margin: 0 0 16px; }
+.ending {
+    width: min(92vw, 420px); padding: 0 18px 18px; border: none; border-radius: 18px; text-align: center; overflow: hidden;
+    background: linear-gradient(180deg, var(--accent-soft) 0, var(--panel) 55%);
+}
+.ending-portrait { display: grid; place-items: center; padding-top: 10px; }
+.ending-portrait .portrait-img { margin-bottom: 0; }
+.ending h2 { margin: 6px 0 2px; font-size: 22px; color: var(--accent); letter-spacing: .06em; }
+.ending-sub { margin: 0 0 6px; }
+.ending .btn-row { justify-content: center; margin-top: 12px; }
+.hints { margin-top: 10px; padding-top: 10px; border-top: 1px dashed var(--line); }
+.hints-title { display: flex; align-items: center; gap: 4px; font-size: 13px; font-weight: 700; color: var(--accent); }
+.hints-title .ic { width: 1.1em; height: 1.1em; }
+.hints ul { margin: 6px 0 0; padding-left: 1.2em; font-size: 13px; }
+.hints li + li { margin-top: 2px; }
 
 .toast {
     position: fixed; inset: auto; margin: 0; left: 50%; top: calc(60px + env(safe-area-inset-top)); transform: translate(-50%, -10px);
