@@ -100,7 +100,7 @@ await test('配達でミナに会い、あいさつが届く。返事で友好�
         return { met: state.met, greetWaiting, replies, fp: c.fp, talk: c.talk, period: state.period, gold: state.gold, unread: c.unread };
     `);
     assert(r.met.includes('mina') && r.greetWaiting && r.replies === 2, JSON.stringify(r));
-    assert(r.fp === 3 && r.talk === null && r.period === 1 && r.gold === 80 && r.unread === 0, JSON.stringify(r));
+    assert(r.fp === 4 && r.talk === null && r.period === 1 && r.gold === 75 && r.unread === 0, JSON.stringify(r));
 });
 
 await test('時間が進むと雑談が届き、夜には眠って次の日へ進める', async () => {
@@ -130,8 +130,8 @@ await test('段階が上がると贈り物が届き、親友で告白、受け�
         reply('mina', 0);
         return { gifted, gold1, confess, love: c.love, gold2: state.gold - g0, stage: stageName(c), marks: c.log.filter(e => e.sys).map(e => e.kind) };
     `);
-    assert(r.gifted === 4 && r.gold1 === 30 + 60 + 100 + 160, JSON.stringify(r));
-    assert(r.confess === 'confess' && r.love === 1 && r.stage === '恋人' && r.gold2 === r.gold1 + 300, JSON.stringify(r));
+    assert(r.gifted === 4 && r.gold1 === 20 + 40 + 60 + 100, JSON.stringify(r));
+    assert(r.confess === 'confess' && r.love === 1 && r.stage === '恋人' && r.gold2 === r.gold1 + 150, JSON.stringify(r));
 });
 
 await test('告白を待ってもらうと、しばらくしてまた届く', async () => {
@@ -267,7 +267,7 @@ await test('仲の深い恋人に指輪を渡すと結末になり、ほかの�
         const l = state.chat.lydia, s = state.chat.seil;
         l.love = 1; l.ex = 0; l.fp = 150; s.love = 1; s.ex = 0;
         const notYet = ringOnSale();
-        l.fp = 210;
+        l.fp = 310;
         state.gold = 2000; state.period = 0; l.visitedDay = 0; state.items = {};
         ui.tab = 'town'; ui.chat = null; render();
         document.querySelector('#btn-shop').click();
@@ -324,7 +324,60 @@ await test('特典が効く: リディアで配達の報酬、セイルで値引
         state.chat.seil.fp = 30; state.chat.seil.ex = 0; state.chat.seil.love = 0;
         return { pay: workPay(), price: itemPrice('hairpin') };
     `);
-    assert(r.pay === 39 && r.price === 108, JSON.stringify(r));
+    assert(r.pay === 33 && r.price === 108, JSON.stringify(r));
+});
+
+await test('恋人をデートに誘うと翌日の夕方に出かけられ、行かないと友好度が下がる', async () => {
+    const r = await evaluate(`
+        state.engaged = null; state.date = null; state.items = {}; state.gold = 100; state.day = 2; state.period = 0;
+        const m = state.chat.mina; m.love = 1; m.ex = 0; m.fp = 150; m.visitedDay = 0; m.talk = null; m.talkAt = 999;
+        ui.tab = 'town'; ui.chat = null; render();
+        document.querySelector('[data-visit="mina"]').click();
+        document.querySelector('#scene-choices [data-choice="1"]').click();
+        document.querySelector('#scene-choices [data-next]').click();
+        const labels = [...document.querySelectorAll('#scene-choices button')].map(b => b.textContent);
+        document.querySelector('#scene-choices [data-choice="' + labels.indexOf('デートに誘う') + '"]').click();
+        const spots = [...document.querySelectorAll('#scene-choices button')].map(b => b.textContent);
+        document.querySelector('#scene-choices [data-choice="0"]').click();
+        ${PLAY_SCENE}
+        const planned = JSON.stringify(state.date), gold = state.gold;
+        const card = document.querySelector('.date-card')?.textContent || '';
+        state.day = 3; state.period = 2; render();
+        const fp0 = m.fp;
+        document.querySelector('#btn-date').click();
+        ${PLAY_SCENE}
+        const gain = m.fp - fp0, after = { date: state.date, period: state.period };
+        state.period = 1; state.date = { id: 'mina', dest: 'hill', day: state.day }; render();
+        const fp1 = m.fp;
+        document.querySelector('#btn-rest').click();
+        const stillOn = !!state.date;
+        document.querySelector('#btn-rest').click();
+        return { labels, spots, planned, gold, card, gain, after, stillOn, drop: fp1 - m.fp, gone: state.date, last: m.log.filter(e => e.text).at(-1).text };
+    `);
+    assert(r.labels.includes('デートに誘う') && r.spots.length === 5, JSON.stringify(r));
+    assert(r.planned === JSON.stringify({ id: 'mina', dest: 'lake', day: 3 }) && r.gold === 70 && r.card.includes('明日'), JSON.stringify(r));
+    assert(r.gain === 12 && r.after.date === null && r.after.period === 3, JSON.stringify(r));
+    assert(r.stillOn && r.drop === 10 && r.gone === null && r.last.includes('待ってた'), JSON.stringify(r));
+});
+
+await test('7日ごとに祭りがあり、通信が届き、報酬が増え、限定の品が並ぶ', async () => {
+    const r = await evaluate(`
+        state.date = null; state.day = 6; state.period = 3;
+        state.met.forEach(id => { state.chat[id].talk = null; });
+        const pay0 = workPay();
+        ui.tab = 'town'; render();
+        document.querySelector('#btn-sleep').click();
+        const fest = festivalOf()?.name, talk = state.chat.mina.talk, line = document.querySelector('.fest-line')?.textContent || '';
+        const pay1 = workPay();
+        document.querySelector('#btn-shop').click();
+        const crown = !!document.querySelector('[data-buy="crown"]'), lantern = !!document.querySelector('[data-buy="lantern"]');
+        document.querySelector('#shop-close').click();
+        const names = [14, 21, 28, 35, 8].map(d => festivalOf(d)?.name || null);
+        return { fest, talk, line, pay0, pay1, crown, lantern, names };
+    `);
+    assert(r.fest === '花祭り' && r.talk === 'fest:0' && r.line.includes('花祭り'), JSON.stringify(r));
+    assert(Math.abs(r.pay1 - r.pay0 * 1.5) <= 1 && r.crown && !r.lantern, JSON.stringify(r));
+    assert(r.names.join() === '星祭り,収穫祭,雪灯り祭,花祭り,', JSON.stringify(r));
 });
 
 await test('記録して開き直すと同じ状態に戻る。壊れた記録でも起動する', async () => {

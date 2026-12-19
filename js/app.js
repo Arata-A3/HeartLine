@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.4';
+const APP_VERSION = '1.5';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 
@@ -13,20 +13,24 @@ const STAGES = [
     { name: '親友', fp: 100 },
 ];
 const LOVE_STAGE = 5;
-const FP = { like: 3, normal: 1, meetLike: 4, meetNormal: 2, giftFav: 8, giftAll: 5, giftNormal: 2 };
+const FP = { like: 4, normal: 1, meetLike: 5, meetNormal: 1, giftFav: 8, giftAll: 5, giftNormal: 2, giftFest: 8, dateLike: 12, dateNormal: 6 };
 const FP_MAX = 999;
 const EX_FP = 10;              // 別れたあとの友好度
-const WORK_PAY = 30;
+const WORK_PAY = 25;
 const START_GOLD = 50;
-const LEVEL_GOLD = [0, 30, 60, 100, 160];
-const LOVE_GOLD = 300;
+const LEVEL_GOLD = [0, 20, 40, 60, 100];
+const LOVE_GOLD = 150;
 const TALK_GAP = [1, 3];       // 雑談の間隔（時間帯の数）
 const CONFESS_WAIT = 8;        // 告白を待ってもらってから、また届くまで（時間帯の数）
 const ASK_OPEN = 2;            // こちらから想いを伝えられる段階
 const ASK_OK = 3;              // 想いを受け入れてもらえる段階
 const ASK_WAIT = 8;            // 断られてから、また伝えられるまで（時間帯の数）
 const JEALOUS_FP = 20;         // ほかの人と恋人になったときに下がる友好度
-const RING_FP = 200;           // 指輪を渡せるようになる恋人の友好度
+const RING_FP = 300;           // 指輪を渡せるようになる恋人の友好度
+const DATE_PERIOD = 2;          // デートの時間帯（夕）
+const DATE_MISS_FP = 10;       // デートに行かなかったときに下がる友好度
+const FEST_EVERY = 7;          // 祭りが来る間隔（日）
+const FEST_PAY = 1.5;          // 祭りの日の配達の報酬の倍率
 const NAG_AFTER = 2;           // 返事をしないと追いメッセージが届くまで（時間帯の数）
 const LOG_MAX = 80;
 const DIALOG_GUARD_MS = 400;
@@ -79,7 +83,7 @@ function defaultState() {
         started: false, name: '', gender: 'n',
         day: 1, period: 0, gold: START_GOLD, items: {},
         met: [], chat: {}, seq: 0, workCount: 0,
-        appearance: 'auto', endings: [], engaged: null,
+        appearance: 'auto', endings: [], engaged: null, date: null,
     };
 }
 function defaultChat() {
@@ -137,6 +141,8 @@ function sanitize() {
     if (!Array.isArray(state.endings)) state.endings = [];
     state.endings = [...new Set(state.endings.filter(id => PEOPLE[id]))];
     if (!state.met.includes(state.engaged)) state.engaged = null;
+    const d = state.date;
+    if (!d || typeof d !== 'object' || !state.met.includes(d.id) || !state.chat[d.id].love || !DATE_SPOTS[d.dest] || !Number.isFinite(d.day)) state.date = null;
     if (!['m', 'f', 'n'].includes(state.gender)) state.gender = 'n';
     state.saveVersion = SAVE_VERSION;
 }
@@ -172,7 +178,23 @@ function perkValue(id) {
 function perkTotal(key) {
     return state.met.reduce((sum, id) => sum + (PEOPLE[id].perk.key === key ? perkValue(id) : 0), 0);
 }
-function workPay() { return Math.round(WORK_PAY * (1 + perkTotal('work'))); }
+function workPay() { return Math.round(WORK_PAY * (1 + perkTotal('work')) * (festivalOf() ? FEST_PAY : 1)); }
+// その日の祭り。なければ null
+function festivalOf(day = state.day) {
+    if (day % FEST_EVERY) return null;
+    const i = (day / FEST_EVERY - 1) % FESTIVALS.length;
+    return { ...FESTIVALS[i], i };
+}
+function nextFestival() {
+    const day = (Math.floor(state.day / FEST_EVERY) + 1) * FEST_EVERY;
+    return { ...festivalOf(day), day };
+}
+function onSale(k) {
+    const it = ITEMS[k];
+    if (it.ring) return ringOnSale();
+    if (it.fest !== undefined) return festivalOf()?.i === it.fest;
+    return true;
+}
 function itemPrice(key) { return Math.max(1, Math.round(ITEMS[key].price * (1 - perkTotal('shop')))); }
 function chan() { return { m: 'くん', f: 'ちゃん', n: 'さん' }[state.gender] || 'さん'; }
 function fill(text) { return String(text).replaceAll('{name}', state.name).replaceAll('{chan}', chan()); }
@@ -281,16 +303,53 @@ function chatTick() {
 
 function nextPeriod() {
     state.period = Math.min(3, state.period + 1);
+    checkDate();
     chatTick();
+}
+
+// 約束の時間を過ぎてもデートに行かなかった
+function checkDate() {
+    const d = state.date;
+    if (!d || now() <= (d.day - 1) * 4 + DATE_PERIOD) return;
+    state.date = null;
+    const c = state.chat[d.id];
+    const P = PEOPLE[d.id];
+    receive(d.id, P.dateMissed);
+    c.fp = Math.max(0, c.fp - DATE_MISS_FP);
+    sys(d.id, `${P.name}とのデートに行かなかった。友好度が下がった`, 'down');
+    toast(`${P.name}とのデートの約束を破ってしまった`);
+}
+
+// 祭りの日の朝、知り合いから祭りの話が届く
+function festTalks() {
+    const f = festivalOf();
+    if (!f) return [];
+    const got = [];
+    state.met.forEach(id => {
+        const c = state.chat[id];
+        if (c.ex || !PEOPLE[id].fest) return;
+        if (c.talk !== null && !/^talks\d?:/.test(String(c.talk))) return;   // 告白などの返事待ちは上書きしない
+        deliver(id, `fest:${f.i}`);
+        got.push(id);
+    });
+    return got;
 }
 
 function sleep() {
     if (state.period < 3) return;
     state.day += 1;
     state.period = 0;
+    const msgs = [];
     const g = Math.round(perkTotal('morning'));
-    if (g > 0) { state.gold += g; toast(`ミナの差し入れで ${g}G 浮いた`); }
+    if (g > 0) { state.gold += g; msgs.push(`ミナの差し入れで ${g}G 浮いた`); }
+    checkDate();
+    const f = festivalOf();
+    if (f) {
+        const got = festTalks();
+        msgs.push(`今日は${f.name}。${got.length ? `${got.map(id => PEOPLE[id].name).join('・')}から通信が届いた` : '配達の報酬が増える'}`);
+    }
     chatTick();
+    if (msgs.length) toast(msgs.join('　'));
     saveGame();
     render();
 }
@@ -358,8 +417,9 @@ function visit(id) {
         if (canRing(id) && !done.ring) acts.push('ring');
         if (keys.length && !done.gift) acts.push('gift');
         if (canAsk(id) && !done.ask) acts.push('ask');
+        if (c.love && !state.date && !done.date) acts.push('date');
         if (!acts.length) return [];
-        const label = { ring: '指輪を渡す', gift: '贈り物を渡す', ask: '想いを伝える' };
+        const label = { ring: '指輪を渡す', gift: '贈り物を渡す', ask: '想いを伝える', date: 'デートに誘う' };
         return [{
             speaker: P.name, text: '……ほかに、何かある？',
             choices: [...acts.map(a => label[a]), 'そろそろ帰る'],
@@ -375,6 +435,14 @@ function visit(id) {
                     choices: ['指輪を渡す', 'まだやめておく'],
                     onChoice: (j) => j === 0 ? giveRing(id) : giftStep({ ...done, ring: 1 }),
                 }];
+                if (a === 'date') {
+                    const spots = Object.keys(DATE_SPOTS).filter(k => DATE_SPOTS[k].price <= state.gold);
+                    return [{
+                        text: '明日の夕方、どこへ誘おう？',
+                        choices: [...spots.map(k => `${DATE_SPOTS[k].name}  ${DATE_SPOTS[k].price ? `${DATE_SPOTS[k].price}G` : 'お金はかからない'}`), 'やめておく'],
+                        onChoice: (j) => [...(j < spots.length ? planDate(id, spots[j]) : []), ...giftStep({ ...done, date: 1 })],
+                    }];
+                }
                 if (a === 'ask') return [{
                     text: c.ex ? 'もう一度、やり直したいと伝えよう。' : '思い切って、気持ちを伝えよう。',
                     choices: [c.ex ? 'もう一度、そばにいたい' : 'あなたが好きです', 'やっぱりやめておく'],
@@ -399,15 +467,46 @@ function visit(id) {
     });
 }
 
+function planDate(id, dest) {
+    const S = DATE_SPOTS[dest];
+    state.gold -= S.price;
+    state.date = { id, dest, day: state.day + 1 };
+    return [{ text: `${PEOPLE[id].name}はうれしそうにうなずいた。明日の夕方、${S.name}へ出かける約束をした。` }];
+}
+
+function goDate() {
+    const d = state.date;
+    if (!d || d.day !== state.day || state.period !== DATE_PERIOD) return;
+    const P = PEOPLE[d.id];
+    const S = DATE_SPOTS[d.dest];
+    const [line, choices, like] = P.dates[d.dest];
+    state.date = null;
+    runScene({
+        who: d.id, place: S.name,
+        steps: [{ text: S.intro }, {
+            speaker: P.name, text: fill(line),
+            choices: choices.map(ch => fill(ch[0])),
+            onChoice: (i) => {
+                const liked = i === like;
+                addFp(d.id, liked ? FP.dateLike : FP.dateNormal);
+                return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'とてもうれしそう' : '' },
+                    { text: `${P.name}と過ごす${S.name}の時間は、あっという間に過ぎていった。` }];
+            },
+        }],
+        onEnd: () => { sys(d.id, `${P.name}と${S.name}でデートした`, 'love'); nextPeriod(); saveGame(); render(); },
+    });
+}
+
 function giveGift(id, key) {
     const c = state.chat[id];
     const P = PEOPLE[id];
     state.items[key] -= 1;
     if (state.items[key] <= 0) delete state.items[key];
     const fav = P.favs.includes(key);
-    const base = fav ? FP.giftFav : ITEMS[key].all ? FP.giftAll : FP.giftNormal;
+    const fest = ITEMS[key].fest !== undefined;
+    const base = fav ? FP.giftFav : fest ? FP.giftFest : ITEMS[key].all ? FP.giftAll : FP.giftNormal;
     addFp(id, Math.round(base * (1 + perkTotal('gift'))));
-    const text = c.ex ? P.giftLines.ex : (fav || ITEMS[key].all) ? P.giftLines.fav : P.giftLines.normal;
+    const text = c.ex ? P.giftLines.ex : (fav || fest || ITEMS[key].all) ? P.giftLines.fav : P.giftLines.normal;
     return [{ speaker: P.name, text: fill(text), mark: fav && !c.ex ? 'とてもうれしそう' : '' }];
 }
 
@@ -540,6 +639,7 @@ function askBreakUp(id) {
 }
 
 function breakUp(id) {
+    if (state.date?.id === id) state.date = null;
     const c = state.chat[id];
     const P = PEOPLE[id];
     receive(id, P.exBye);
@@ -608,14 +708,30 @@ function renderTown() {
             <span class="row-tail">${done ? '今日は会った' : '会いに行く'}</span>
         </button>`;
     }).join('');
+    const fest = festivalOf();
+    const nf = nextFestival();
+    let dateCard = '';
+    if (state.date) {
+        const d = state.date;
+        const today = d.day === state.day;
+        const go = today && state.period === DATE_PERIOD;
+        const msg = `${today ? '今日' : '明日'}の夕方、${PEOPLE[d.id].name}と${DATE_SPOTS[d.dest].name}へ出かける約束`;
+        dateCard = `<section class="card date-card">
+            <div class="date-main">${avatar(d.id)}<span>${esc(msg)}</span></div>
+            ${go ? `<button class="big-btn love" id="btn-date">${icon('heart')}<span>デートに出かける</span></button>` : ''}
+        </section>`;
+    }
     const inv = Object.keys(state.items).map(k => `<span class="chip">${esc(ITEMS[k].name)} <b>${state.items[k]}</b></span>`).join('');
     v.innerHTML = `
         <section class="card time-card">
             <div class="time-main">${icon(night ? 'moon' : 'star')}<span>${night ? '夜になった。今日の仕事はおしまい。' : `${PERIODS[state.period]}の依頼を受けられる。`}</span></div>
             <div class="time-steps">${PERIODS.map((p, i) => `<span class="step ${i < state.period ? 'done' : i === state.period ? 'now' : ''}">${p}</span>`).join('')}</div>
+            ${fest ? `<div class="fest-line">${icon('star')}<span>今日は${esc(fest.name)}。${esc(fest.desc)}</span></div>`
+                : `<div class="muted small">${esc(nf.name)}まで、あと${nf.day - state.day}日</div>`}
         </section>
+        ${dateCard}
         ${night ? `<button class="big-btn primary" id="btn-sleep">${icon('moon')}<span>眠って次の日へ</span></button>` : `
-        <button class="big-btn primary" id="btn-work">${icon('box')}<span class="big-main"><span>配達の仕事</span><span class="big-sub">報酬 ${pay}G</span></span></button>`}
+        <button class="big-btn primary" id="btn-work">${icon('box')}<span class="big-main"><span>配達の仕事</span><span class="big-sub">報酬 ${pay}G${fest ? '・祭りの日' : ''}</span></span></button>`}
         <h2 class="sec">${icon('pin')}会いに行く</h2>
         ${met.length ? `<div class="list">${visits}</div>` : '<p class="empty">まだ知り合いがいない。配達の仕事で町の人に会える。</p>'}
         <h2 class="sec">${icon('bag')}市場と持ち物</h2>
@@ -626,6 +742,7 @@ function renderTown() {
         </div>`;
     v.querySelector('#btn-work')?.addEventListener('click', work);
     v.querySelector('#btn-sleep')?.addEventListener('click', sleep);
+    v.querySelector('#btn-date')?.addEventListener('click', goDate);
     v.querySelector('#btn-rest')?.addEventListener('click', rest);
     v.querySelector('#btn-shop').addEventListener('click', openShop);
     v.querySelectorAll('[data-visit]').forEach(b => b.addEventListener('click', () => visit(b.dataset.visit)));
@@ -752,11 +869,12 @@ function openShop() {
 function renderShop() {
     const d = $('#shop-body');
     const disc = perkTotal('shop');
-    d.innerHTML = `${disc > 0 ? `<p class="muted small">セイルの口添えで ${Math.round(disc * 100)}% 安くなっている。</p>` : ''}
-        <div class="list">${Object.keys(ITEMS).filter(k => !ITEMS[k].ring || ringOnSale()).map(k => {
+    const f = festivalOf();
+    d.innerHTML = `${f ? `<p class="fest-line small">${icon('star')}<span>${esc(f.name)}の品が並んでいる。誰にでも喜ばれる品だ。</span></p>` : ''}${disc > 0 ? `<p class="muted small">セイルの口添えで ${Math.round(disc * 100)}% 安くなっている。</p>` : ''}
+        <div class="list">${Object.keys(ITEMS).filter(onSale).sort((a, b) => (ITEMS[b].fest !== undefined) - (ITEMS[a].fest !== undefined)).map(k => {
             const price = itemPrice(k);
             return `<div class="shop-row">
-                <span class="row-main"><span class="row-title">${esc(ITEMS[k].name)}</span><span class="row-sub">${ITEMS[k].all ? '誰にでも喜ばれる・' : ''}${ITEMS[k].ring ? '一人に決めた相手に渡す・' : ''}持っている数 ${state.items[k] || 0}</span></span>
+                <span class="row-main"><span class="row-title">${esc(ITEMS[k].name)}</span><span class="row-sub">${ITEMS[k].all ? '誰にでも喜ばれる・' : ''}${ITEMS[k].ring ? '一人に決めた相手に渡す・' : ''}${ITEMS[k].fest !== undefined ? '今日だけの品・' : ''}持っている数 ${state.items[k] || 0}</span></span>
                 <button class="btn small" data-buy="${k}" ${state.gold < price ? 'disabled' : ''}>${icon('coin')}<span>${price}G</span></button>
             </div>`;
         }).join('')}</div>`;
