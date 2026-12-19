@@ -1,0 +1,90 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<title>HeartLine</title>
+<meta name="description" content="王都の配達人になって、通信石で町の人と言葉を交わし、恋をするゲーム。">
+<meta name="theme-color" content="#fbf3f5">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="HeartLine">
+<meta property="og:title" content="HeartLine">
+<meta property="og:description" content="王都の配達人になって、通信石で町の人と言葉を交わし、恋をするゲーム。">
+<meta property="og:url" content="https://arata-a3.github.io/HeartLine/">
+<meta property="og:image" content="https://arata-a3.github.io/HeartLine/og-image.png">
+<meta property="og:image:width" content="512">
+<meta property="og:image:height" content="512">
+<meta property="og:locale" content="ja_JP">
+<meta name="twitter:card" content="summary">
+<script>try { const a = JSON.parse(localStorage.getItem('heartline_save') || '{}').appearance; if (a === 'light' || a === 'dark') document.documentElement.dataset.theme = a; } catch (e) { }</script>
+<link rel="stylesheet" href="css/style.css?v=1.0">
+</head>
+<body>
+
+<div id="register" class="register" hidden>
+    <form class="reg-card">
+        <div class="logo"><img src="icon.svg" alt="" width="64" height="64"><h1>HeartLine</h1></div>
+        <p class="reg-lead">王都ルミエールの配達ギルドへようこそ。<br>配達人の登録票に記入してください。</p>
+        <label class="field"><span>名前</span><input id="reg-name" maxlength="8" autocomplete="off" placeholder="8文字まで"></label>
+        <div class="field"><span>性別</span>
+            <div class="seg" role="group" aria-label="性別">
+                <button type="button" class="seg-btn" data-gender="m">男性</button>
+                <button type="button" class="seg-btn" data-gender="f">女性</button>
+                <button type="button" class="seg-btn" data-gender="n">選ばない</button>
+            </div>
+        </div>
+        <button class="big-btn primary" id="reg-go" type="submit"><span>登録する</span></button>
+    </form>
+</div>
+
+<div id="app" class="app" hidden>
+    <header class="top">
+        <div class="top-time"><span id="period-icon"></span><b id="day"></b><span id="period" class="period"></span></div>
+        <div class="top-gold"><span data-icon="coin"></span><b id="gold"></b><span>G</span></div>
+        <button id="version" class="version" type="button" aria-label="変更の記録"></button>
+    </header>
+    <main>
+        <section class="view" id="view-town"></section>
+        <section class="view" id="view-chat" hidden></section>
+        <section class="view" id="view-people" hidden></section>
+        <section class="view" id="view-settings" hidden></section>
+    </main>
+    <nav class="nav">
+        <button class="nav-btn" data-tab="town"><span data-icon="town"></span><span>町</span></button>
+        <button class="nav-btn" data-tab="chat"><span class="nav-ic"><span data-icon="chat"></span><span id="chat-badge" class="badge" hidden></span></span><span>通信石</span></button>
+        <button class="nav-btn" data-tab="people"><span data-icon="people"></span><span>人物</span></button>
+        <button class="nav-btn" data-tab="settings"><span data-icon="settings"></span><span>設定</span></button>
+    </nav>
+</div>
+
+<dialog id="scene" class="scene">
+    <div class="scene-place" id="scene-place"></div>
+    <div class="scene-portrait" id="scene-portrait"></div>
+    <div class="scene-box">
+        <div class="scene-speaker" id="scene-speaker"></div>
+        <p class="scene-text" id="scene-text"></p>
+        <div class="scene-mark" id="scene-mark"></div>
+    </div>
+    <div class="scene-choices" id="scene-choices"></div>
+</dialog>
+
+<dialog id="shop" class="sheet">
+    <div class="sheet-head"><h2>市場</h2><span class="muted" id="shop-gold"></span><button class="icon-btn" id="shop-close" aria-label="閉じる"><span data-icon="close"></span></button></div>
+    <div class="sheet-body" id="shop-body"></div>
+</dialog>
+
+<dialog id="confirm" class="confirm">
+    <p id="confirm-text"></p>
+    <div class="btn-row"><button class="btn" id="confirm-cancel">やめる</button><button class="btn primary" id="confirm-ok"></button></div>
+</dialog>
+
+<div id="toast" class="toast" popover="manual" role="status"></div>
+
+<script src="js/version-history.js?v=1.0"></script>
+<script src="js/data.js?v=1.0"></script>
+<script src="js/app.js?v=1.0"></script>
+</body>
+</html>

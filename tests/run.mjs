@@ -1,0 +1,295 @@
+// 自動テスト: node tests/run.mjs
+// 小さな HTTP サーバーでゲームを配信し、ヘッドレス Chrome を DevTools プロトコルで操作して確かめる。
+import { createServer } from 'node:http';
+import { spawn } from 'node:child_process';
+import { readFileSync, existsSync, mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, extname, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.webmanifest': 'application/manifest+json' };
+const server = createServer((req, res) => {
+    let p = decodeURIComponent(new URL(req.url, 'http://x').pathname);
+    if (p.endsWith('/')) p += 'index.html';
+    const f = join(ROOT, p);
+    if (!f.startsWith(ROOT) || !existsSync(f)) { res.writeHead(404); res.end(); return; }
+    res.writeHead(200, { 'Content-Type': TYPES[extname(f)] || 'application/octet-stream' });
+    res.end(readFileSync(f));
+}).listen(0);
+const BASE = `http://127.0.0.1:${server.address().port}/`;
+
+const CHROME = process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const port = 9300 + Math.floor(Math.random() * 500);
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${port}`, `--user-data-dir=${mkdtempSync(join(tmpdir(), 'hl-'))}`, 'about:blank'], { stdio: 'ignore' });
+const sleep = (ms) => new Promise(r => setTimeout(r, ms));
+let targets = [];
+for (let i = 0; i < 50 && !targets.length; i++) { try { targets = (await (await fetch(`http://127.0.0.1:${port}/json/list`)).json()).filter(t => t.type === 'page'); } catch { } await sleep(200); }
+const ws = new WebSocket(targets[0].webSocketDebuggerUrl);
+await new Promise(r => ws.addEventListener('open', r));
+let mid = 0; const waits = new Map(); const errors = [];
+ws.addEventListener('message', (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.id && waits.has(m.id)) { waits.get(m.id)(m); waits.delete(m.id); }
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text);
+});
+const send = (method, params = {}) => new Promise(r => { const i = ++mid; waits.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+const evaluate = async (expr) => {
+    const r = await send('Runtime.evaluate', { expression: `(async () => { ${expr} })()`, awaitPromise: true, returnByValue: true });
+    if (r.result.exceptionDetails) throw new Error(r.result.exceptionDetails.exception?.description || 'eval error');
+    return r.result.result.value;
+};
+await send('Page.enable');
+await send('Runtime.enable');
+async function open(width = 390, height = 844) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 600 });
+    await send('Page.navigate', { url: 'about:blank' });
+    await sleep(200);
+    await send('Page.navigate', { url: BASE + 'index.html' });
+    await sleep(800);
+    await evaluate('window.__heartlineGuardMs = 0;');
+}
+async function fresh() {
+    await send('Page.navigate', { url: BASE + 'index.html' });
+    await sleep(500);
+    await evaluate('localStorage.clear(); resetting = true;');
+    await open();
+}
+
+let failed = 0;
+async function test(name, fn) {
+    try { await fn(); console.log('ok   ' + name); }
+    catch (e) { failed++; console.log('FAIL ' + name + '\n     ' + e.message); }
+}
+const assert = (c, msg) => { if (!c) throw new Error(msg); };
+
+// 画面の場面を最後まで「次へ」で送る（選択肢は 0 番）
+const PLAY_SCENE = `
+    for (let i = 0; i < 30 && document.querySelector('#scene').open; i++) {
+        const b = document.querySelector('#scene-choices button'); b.click();
+    }`;
+
+await test('登録して序章を見ると町の画面になる', async () => {
+    await fresh();
+    const r = await evaluate(`
+        const before = !document.querySelector('#register').hidden;
+        document.querySelector('#reg-name').value = 'アオイ';
+        document.querySelector('#reg-name').dispatchEvent(new Event('input'));
+        document.querySelector('[data-gender="f"]').click();
+        document.querySelector('#reg-go').click();
+        const sceneOpen = document.querySelector('#scene').open;
+        const firstText = document.querySelector('#scene-text').textContent;
+        ${PLAY_SCENE}
+        return { before, sceneOpen, firstText, app: !document.querySelector('#app').hidden, work: !!document.querySelector('#btn-work'), name: state.name, gender: state.gender };
+    `);
+    assert(r.before && r.sceneOpen && r.app && r.work, JSON.stringify(r));
+    assert(r.name === 'アオイ' && r.gender === 'f', JSON.stringify(r));
+});
+
+await test('配達でミナに会い、あいさつが届く。返事で友好度が上がる', async () => {
+    const r = await evaluate(`
+        document.querySelector('#btn-work').click();
+        const who = document.querySelector('#scene-speaker').textContent || document.querySelector('#scene-text').textContent;
+        ${PLAY_SCENE}
+        const c = state.chat.mina;
+        const greetWaiting = c.talk === 'greet' && c.unread === 1;
+        document.querySelector('[data-tab="chat"]').click();
+        document.querySelector('[data-open="mina"]').click();
+        const replies = document.querySelectorAll('[data-reply]').length;
+        document.querySelector('[data-reply="0"]').click();
+        return { met: state.met, greetWaiting, replies, fp: c.fp, talk: c.talk, period: state.period, gold: state.gold, unread: c.unread };
+    `);
+    assert(r.met.includes('mina') && r.greetWaiting && r.replies === 2, JSON.stringify(r));
+    assert(r.fp === 3 && r.talk === null && r.period === 1 && r.gold === 80 && r.unread === 0, JSON.stringify(r));
+});
+
+await test('時間が進むと雑談が届き、夜には眠って次の日へ進める', async () => {
+    const r = await evaluate(`
+        state.chat.mina.talkAt = now() + 1;
+        document.querySelector('[data-tab="town"]').click();
+        document.querySelector('#btn-rest').click();
+        const t1 = state.chat.mina.talk;
+        document.querySelector('#btn-rest').click();
+        const night = state.period === 3 && !!document.querySelector('#btn-sleep');
+        document.querySelector('#btn-sleep').click();
+        return { t1, night, day: state.day, period: state.period };
+    `);
+    assert(String(r.t1).startsWith('talks:') && r.night && r.day === 2 && r.period === 0, JSON.stringify(r));
+});
+
+await test('段階が上がると贈り物が届き、親友で告白、受けると恋人と記念の贈り物', async () => {
+    const r = await evaluate(`
+        const c = state.chat.mina;
+        c.talk = null;
+        const g0 = state.gold;
+        addFp('mina', 100);
+        const gifted = c.gifted, gold1 = state.gold - g0;
+        c.confessAt = 0; c.talkAt = 0;
+        chatTick();
+        const confess = c.talk;
+        reply('mina', 0);
+        return { gifted, gold1, confess, love: c.love, gold2: state.gold - g0, stage: stageName(c), marks: c.log.filter(e => e.sys).map(e => e.kind) };
+    `);
+    assert(r.gifted === 4 && r.gold1 === 30 + 60 + 100 + 160, JSON.stringify(r));
+    assert(r.confess === 'confess' && r.love === 1 && r.stage === '恋人' && r.gold2 === r.gold1 + 300, JSON.stringify(r));
+});
+
+await test('告白を待ってもらうと、しばらくしてまた届く', async () => {
+    const r = await evaluate(`
+        meet('seil');
+        const c = state.chat.seil;
+        reply('seil', 0);
+        c.fp = 100;
+        c.confessAt = 0;
+        chatTick();
+        const first = c.talk;
+        reply('seil', 1);
+        const soon = (chatTick(), c.talk);
+        state.day += 3;
+        chatTick();
+        return { first, soon, later: c.talk, love: c.love };
+    `);
+    assert(r.first === 'confess' && r.soon !== 'confess' && r.love === 0, JSON.stringify(r));
+});
+
+await test('別れると元恋人になり友好度が下がる。戻すとよりを戻す話が届く', async () => {
+    const r = await evaluate(`
+        const c = state.chat.mina;
+        c.talk = null;
+        breakUp('mina');
+        const after = { love: c.love, ex: c.ex, fp: c.fp, stage: stageName(c) };
+        const g0 = state.gold;
+        addFp('mina', 90);
+        const noGift = state.gold === g0;
+        c.talk = null; c.confessAt = 0;
+        chatTick();
+        const reunion = c.talk;
+        reply('mina', 0);
+        return { after, noGift, reunion, love: c.love, ex: c.ex, extraGold: state.gold - g0 };
+    `);
+    assert(r.after.love === 0 && r.after.ex === 1 && r.after.fp === 10, JSON.stringify(r));
+    assert(r.noGift && r.reunion === 'reunion' && r.love === 1 && r.ex === 0 && r.extraGold === 0, JSON.stringify(r));
+});
+
+await test('カイは別れを食い下がる。やめると恋人のまま', async () => {
+    const r = await evaluate(`
+        meet('kai');
+        const c = state.chat.kai;
+        c.love = 1; c.talk = null;
+        ui.tab = 'chat'; ui.chat = 'kai'; render();
+        document.querySelector('#btn-break').click();
+        document.querySelector('#confirm-ok').click();
+        const plead = c.talk;
+        reply('kai', 1);
+        return { plead, love: c.love };
+    `);
+    assert(r.plead === 'plead' && r.love === 1, JSON.stringify(r));
+});
+
+await test('ミナは返事をしないと追いメッセージを送る', async () => {
+    const r = await evaluate(`
+        const c = state.chat.mina;
+        c.talk = null; c.talkAt = 0;
+        chatTick();
+        const n0 = c.log.length;
+        for (let i = 0; i < 20; i++) { state.period = (state.period + 1) % 4; if (state.period === 0) state.day++; chatTick(); }
+        return { nags: c.log.slice(n0).filter(e => e.nag).length, max: PEOPLE.mina.nags.length };
+    `);
+    assert(r.nags === r.max, JSON.stringify(r));
+});
+
+await test('会いに行くと時間が進み、贈り物で好きなものなら大きく上がる', async () => {
+    const r = await evaluate(`
+        state.period = 0;
+        meet('lydia');
+        const c = state.chat.lydia;
+        c.fp = 0; c.visitedDay = 0;
+        state.items = { sweets: 1 };
+        ui.tab = 'town'; ui.chat = null; render();
+        document.querySelector('[data-visit="lydia"]').click();
+        document.querySelector('#scene-choices [data-choice="1"]').click();
+        const fp1 = c.fp;
+        document.querySelector('#scene-choices [data-next]').click();
+        document.querySelector('#scene-choices [data-choice="0"]').click();   // 贈り物を渡す
+        document.querySelector('#scene-choices [data-choice="0"]').click();   // 焼き菓子
+        const fp2 = c.fp;
+        ${PLAY_SCENE}
+        return { fp1, fp2, want: Math.round(8 * (1 + perkTotal('gift'))), items: state.items, period: state.period, visited: c.visitedDay === state.day, btnOff: document.querySelector('[data-visit="lydia"]').disabled };
+    `);
+    assert(r.fp2 - r.fp1 === r.want && !r.items.sweets && r.period === 1 && r.visited && r.btnOff, JSON.stringify(r));
+});
+
+await test('市場で買える。お金が足りないと買えない', async () => {
+    const r = await evaluate(`
+        state.gold = 25; state.items = {};
+        document.querySelector('#btn-shop').click();
+        document.querySelector('[data-buy="sweets"]').click();
+        const ok = state.items.sweets === 1 && state.gold === 25 - itemPrice('sweets');
+        const off = document.querySelector('[data-buy="hairpin"]').disabled;
+        document.querySelector('#shop-close').click();
+        return { ok, off };
+    `);
+    assert(r.ok && r.off, JSON.stringify(r));
+});
+
+await test('特典が効く: リディアで配達の報酬、セイルで値引き', async () => {
+    const r = await evaluate(`
+        state.chat.lydia.fp = 60; state.chat.lydia.love = 0; state.chat.lydia.ex = 0;
+        state.chat.seil.fp = 30; state.chat.seil.ex = 0;
+        return { pay: workPay(), price: itemPrice('hairpin') };
+    `);
+    assert(r.pay === 39 && r.price === 108, JSON.stringify(r));
+});
+
+await test('記録して開き直すと同じ状態に戻る。壊れた記録でも起動する', async () => {
+    const before = await evaluate(`saveGame(); return JSON.stringify({ day: state.day, met: state.met, fp: state.chat.mina.fp, love: state.chat.mina.love });`);
+    await open();
+    const after = await evaluate(`return JSON.stringify({ day: state.day, met: state.met, fp: state.chat.mina.fp, love: state.chat.mina.love });`);
+    assert(before === after, before + ' / ' + after);
+    await evaluate(`localStorage.setItem('heartline_save', '{broken'); resetting = true;`);
+    await open();
+    const r = await evaluate(`return { reg: !document.querySelector('#register').hidden, kept: !!localStorage.getItem('heartline_save_corrupted') };`);
+    assert(r.reg && r.kept, JSON.stringify(r));
+});
+
+await test('古い形の記録や足りない項目があっても読める', async () => {
+    await evaluate(`localStorage.setItem('heartline_save', JSON.stringify({ started: true, name: 'テスト', day: 3, met: ['mina', 'nobody'], chat: { mina: { fp: 'x', talk: 'talks:99' } } })); resetting = true;`);
+    await open();
+    const r = await evaluate(`return { met: state.met, fp: state.chat.mina.fp, talk: state.chat.mina.talk, town: !!document.querySelector('#btn-work') };`);
+    assert(r.met.length === 1 && r.fp === 0 && r.talk === null && r.town, JSON.stringify(r));
+});
+
+await test('版の表示・version.json・読み込みの ?v= がそろっている', async () => {
+    const r = await evaluate(`
+        const v = await (await fetch('version.json')).json();
+        const html = await (await fetch('index.html')).text();
+        const qs = [...html.matchAll(/\\?v=([0-9.]+)/g)].map(m => m[1]);
+        return { app: APP_VERSION, json: v.version, qs, shown: document.querySelector('#version').textContent };
+    `);
+    assert(r.app === r.json && r.qs.every(q => q === r.app) && r.shown === 'v' + r.app, JSON.stringify(r));
+});
+
+await test('画面とコードに絵文字や括弧の説明がない', async () => {
+    const r = await evaluate(`
+        const files = await Promise.all(['index.html', 'js/app.js', 'js/data.js'].map(async f => (await fetch(f)).text()));
+        const emoji = [...new Set(files.join('').match(/\\p{Extended_Pictographic}/gu) || [])];
+        const all = Object.values(PEOPLE).flatMap(P => JSON.stringify(P)).join('') + PROLOGUE.join('');
+        return { emoji, paren: (all.match(/[（(][^)）]*[)）]/g) || []) };
+    `);
+    assert(!r.emoji.length && !r.paren.length, JSON.stringify(r));
+});
+
+await test('狭い画面でも横にはみ出さない', async () => {
+    for (const [w, h] of [[360, 640], [390, 844], [667, 375], [1366, 768]]) {
+        await open(w, h);
+        for (const tab of ['town', 'chat', 'people', 'settings']) {
+            const r = await evaluate(`document.querySelector('[data-tab="${tab}"]').click(); if ('${tab}' === 'chat' && state.met.length) document.querySelector('[data-open]')?.click(); return { sw: document.documentElement.scrollWidth, cw: document.documentElement.clientWidth };`);
+            assert(r.sw <= r.cw, `${w}x${h} ${tab} ${JSON.stringify(r)}`);
+        }
+    }
+});
+
+if (errors.length) { failed++; console.log('FAIL ページのエラー\n     ' + errors.join('\n     ')); }
+console.log(failed ? `\n${failed} 件失敗` : '\nすべて成功');
+ws.close(); chrome.kill(); server.close();
+process.exit(failed ? 1 : 0);
