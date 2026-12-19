@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.1';
+const APP_VERSION = '1.2';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 

@@ -1,5 +1,5 @@
 // ページ類はネットワークを優先し、つながらないときだけ保存分を使う。
-const CACHE = 'heartline-v2';
+const CACHE = 'heartline-v3';
 const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/data.js', 'js/version-history.js', 'version.json', 'icon.svg', 'manifest.webmanifest'];
 
 self.addEventListener('install', (e) => {
