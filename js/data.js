@@ -25,7 +25,7 @@ const MEET_ORDER = [
 
 const PEOPLE = {
     mina: {
-        name: 'ミナ', role: 'パン屋の看板娘', place: '陽だまりのパン屋', color: '#e0903a',
+        name: 'ミナ', role: 'パン屋の看板娘', place: '陽だまりのパン屋', color: '#e0903a', face: [0.56, 0.51],
         favs: ['flower', 'sand'],
         perk: { key: 'morning', per: 3, label: '朝の差し入れ', desc: (v) => `毎朝 ${v}G 分の差し入れ` },
         meetScene: [
@@ -157,7 +157,7 @@ const PEOPLE = {
     },
 
     seil: {
-        name: 'セイル', role: '魔法学院の研究員', place: '学院の書庫', color: '#4f74c8',
+        name: 'セイル', role: '魔法学院の研究員', place: '学院の書庫', color: '#4f74c8', face: [0.44, 0.47],
         favs: ['tea', 'crystal'],
         perk: { key: 'shop', per: 0.05, label: '市場の値引き', desc: (v) => `市場の品が ${Math.round(v * 100)}% 安い` },
         meetScene: [
@@ -288,7 +288,7 @@ const PEOPLE = {
     },
 
     lydia: {
-        name: 'リディア', role: '王都騎士団の副隊長', place: '騎士団の訓練場', color: '#c2453f',
+        name: 'リディア', role: '王都騎士団の副隊長', place: '騎士団の訓練場', color: '#c2453f', face: [0.41, 0.47],
         favs: ['whetstone', 'sweets'],
         perk: { key: 'work', per: 0.1, label: '配達の報酬', desc: (v) => `配達の報酬が ${Math.round(v * 100)}% 上がる` },
         meetScene: [
@@ -419,7 +419,7 @@ const PEOPLE = {
     },
 
     kai: {
-        name: 'カイ', role: '旅の吟遊詩人', place: '噴水の広場', color: '#2f9478',
+        name: 'カイ', role: '旅の吟遊詩人', place: '噴水の広場', color: '#2f9478', face: [0.47, 0.45],
         favs: ['poem', 'wine'],
         perk: { key: 'gift', per: 0.1, label: '贈り物の効果', desc: (v) => `贈り物で深まる仲が ${Math.round(v * 100)}% 増える` },
         meetScene: [

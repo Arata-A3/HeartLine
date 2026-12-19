@@ -22,6 +22,7 @@
 - `version.json` 版と変更の記録
 - `sw.js`・`manifest.webmanifest` ホーム画面に追加するためのもの
 - `prompts.md` 人物の絵を画像生成AIで描くときのプロンプト
+- `art/characters.jpg` 人物の絵の元のシート。`python tools/cut_portraits.py` で `img/` に切り分ける
 - `notes/恋愛の仕組みメモ.md` 土台にした仕組みのメモ
 
 ## テスト

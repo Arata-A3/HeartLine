@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.2';
+const APP_VERSION = '1.3';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 
@@ -28,6 +28,8 @@ const ASK_WAIT = 8;            // 断られてから、また伝えられるま�
 const NAG_AFTER = 2;           // 返事をしないと追いメッセージが届くまで（時間帯の数）
 const LOG_MAX = 80;
 const DIALOG_GUARD_MS = 400;
+const AV_ZOOM = 2.2;           // 丸いアイコンで絵を何倍に拡大するか
+const PORTRAIT_RATIO = 423 / 400; // 人物の絵の縦と横の比
 
 // ---------- 小道具 ----------
 
@@ -512,7 +514,13 @@ function breakUp(id) {
 
 function avatar(id, cls = '') {
     const P = PEOPLE[id];
-    return `<span class="av ${cls}" style="--c:${P.color}" aria-hidden="true">${esc(P.name[0])}</span>`;
+    if (cls === 'portrait') return `<img class="portrait-img" src="img/${id}.webp" alt="" draggable="false">`;
+    // 丸の中に顔が来るよう、絵を拡大して顔の位置に合わせる
+    const [fx, fy] = P.face;
+    const px = ((AV_ZOOM * fx - 0.5) / (AV_ZOOM - 1)) * 100;
+    const ph = AV_ZOOM * PORTRAIT_RATIO;
+    const py = ((ph * fy - 0.5) / (ph - 1)) * 100;
+    return `<span class="av ${cls}" style="--c:${P.color};background-image:url(img/${id}.webp);background-position:${px.toFixed(1)}% ${py.toFixed(1)}%" aria-hidden="true"></span>`;
 }
 
 function render() {
