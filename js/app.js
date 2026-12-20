@@ -1,6 +1,6 @@
 'use strict';
 
-const APP_VERSION = '1.6';
+const APP_VERSION = '1.7';
 const SAVE_KEY = 'heartline_save';
 const SAVE_VERSION = 1;
 
@@ -13,7 +13,8 @@ const STAGES = [
     { name: '親友', fp: 100 },
 ];
 const LOVE_STAGE = 5;
-const FP = { like: 4, normal: 1, meetLike: 5, meetNormal: 1, giftFav: 8, giftAll: 5, giftNormal: 2, giftFest: 8, dateLike: 12, dateNormal: 6 };
+const FP = { like: 4, normal: 1, meetLike: 5, meetNormal: 1, giftFav: 8, giftAll: 5, giftNormal: 2, giftFest: 8, dateLike: 12, dateNormal: 6,
+    storyLike: 8, storyNormal: 4, planLike: 10, planNormal: 5, want: 6 };
 const FP_MAX = 999;
 const EX_FP = 10;              // 別れたあとの友好度
 const WORK_PAY = 25;
@@ -26,7 +27,15 @@ const ASK_OPEN = 2;            // こちらから想いを伝えられる段階
 const ASK_OK = 3;              // 想いを受け入れてもらえる段階
 const ASK_WAIT = 8;            // 断られてから、また伝えられるまで（時間帯の数）
 const JEALOUS_FP = 20;         // ほかの人と恋人になったときに下がる友好度
-const RING_FP = 300;           // 指輪を渡せるようになる恋人の友好度
+const STORY_LOVE_FP = 150;     // 恋人の物語の最後の話が始まる友好度
+const STORY_COUNT = 4;         // 一人あたりの物語の話の数。最後まで見ると指輪を渡せる
+const CONFESS_STORY = 3;       // 告白が届くのに要る、見た物語の話の数
+const BUMP_RATE = 0.35;        // 配達の途中で知り合いに会う割合
+const INVITE_RATE = 0.45;      // 朝に誰かから誘いが届く割合
+const WANT_RATE = 0.35;        // 朝に誰かから頼みごとが届く割合
+const WANT_DAYS = 2;           // 頼みごとの期限（日）
+const PLAN_MISS_FP = 5;        // 誘いの約束に行かなかったときに下がる友好度
+const ONCE_RATE = 0.6;         // 雑談の代わりに、一度きりの話が届く割合
 const DATE_PERIOD = 2;          // デートの時間帯（夕）
 const DATE_MISS_FP = 10;       // デートに行かなかったときに下がる友好度
 const FEST_EVERY = 7;          // 祭りが来る間隔（日）
@@ -83,7 +92,7 @@ function defaultState() {
         started: false, name: '', gender: 'n',
         day: 1, period: 0, gold: START_GOLD, items: {},
         met: [], chat: {}, seq: 0, workCount: 0,
-        appearance: 'auto', endings: [], engaged: null, date: null,
+        appearance: 'auto', endings: [], engaged: null, date: null, plans: [], used: {},
     };
 }
 function defaultChat() {
@@ -91,6 +100,7 @@ function defaultChat() {
         log: [], unread: 0, fp: 0, love: 0, ex: 0,
         talk: null, talkAt: 0, waitSince: 0, used: {}, confessAt: 0, askAt: 0,
         nagN: 0, gifted: 0, loveGiftDone: 0, visitedDay: 0, lastSeq: 0,
+        flags: {}, story: 0, onceUsed: [], want: null, bumpDay: 0,
     };
 }
 
@@ -134,6 +144,10 @@ function sanitize() {
         c.fp = Math.min(FP_MAX, Math.max(0, num(c.fp)));
         if (!Array.isArray(c.log)) c.log = [];
         if (!c.used || typeof c.used !== 'object') c.used = {};
+        if (!c.flags || typeof c.flags !== 'object' || Array.isArray(c.flags)) c.flags = {};
+        if (!Array.isArray(c.onceUsed)) c.onceUsed = [];
+        c.story = Math.min(STORY_COUNT, Math.max(0, Math.floor(num(c.story))));
+        if (c.want && !(PEOPLE[id].wants?.[c.want.i] && Number.isFinite(c.want.until))) c.want = null;
         if (c.talk !== null && !talkData(id, c.talk)) c.talk = null;
         state.chat[id] = c;
     });
@@ -144,6 +158,9 @@ function sanitize() {
     const d = state.date;
     if (!d || typeof d !== 'object' || !state.met.includes(d.id) || !state.chat[d.id].love || !DATE_SPOTS[d.dest] || !Number.isFinite(d.day)) state.date = null;
     if (!['m', 'f', 'n'].includes(state.gender)) state.gender = 'n';
+    if (!Array.isArray(state.plans)) state.plans = [];
+    state.plans = state.plans.filter(p => p && state.met.includes(p.id) && PEOPLE[p.id].invites?.[p.i] && Number.isFinite(p.day) && Number.isFinite(p.period));
+    if (!state.used || typeof state.used !== 'object' || Array.isArray(state.used)) state.used = {};
     state.saveVersion = SAVE_VERSION;
 }
 
@@ -205,20 +222,63 @@ function talkData(id, key) {
     if (key === null || key === undefined) return null;
     if (['greet', 'confess', 'reunion', 'plead'].includes(key)) return P[key] || null;
     const [pool, i] = String(key).split(':');
-    return (P[pool] && P[pool][Number(i)]) || null;
+    const e = P[pool] && P[pool][Number(i)];
+    if (!e) return null;
+    if (pool === 'once') return e.t;
+    if (pool === 'invites') return e.ask;
+    return e;
 }
-function pickFrom(c, id, pool) {
-    const list = PEOPLE[id][pool];
-    let used = c.used[pool] || [];
-    let avail = list.map((_, i) => i).filter(i => !used.includes(i));
-    if (!avail.length) {   // 出し切ったら、直前の 1 つだけ残して使い直す
+// 出していない番号から選ぶ。出し切ったら、直前の 1 つだけ残して使い直す
+function pickIndex(usedMap, pool, n) {
+    let used = usedMap[pool] || [];
+    const all = [...Array(n).keys()];
+    let avail = all.filter(i => !used.includes(i));
+    if (!avail.length) {
         used = used.slice(-1);
-        avail = list.map((_, i) => i).filter(i => !used.includes(i));
+        avail = all.filter(i => !used.includes(i));
         if (!avail.length) avail = [0];
     }
     const i = avail[rand(0, avail.length - 1)];
-    c.used[pool] = [...used, i];
+    usedMap[pool] = [...used, i];
     return i;
+}
+function pickFrom(c, id, pool) { return pickIndex(c.used, pool, PEOPLE[id][pool].length); }
+
+// ---------- 覚えていること ----------
+
+// need は「+」でつないだ条件。met_<id> はその人と知り合い、love は恋人、ほかは覚えている印
+function hasNeed(id, need) {
+    if (!need) return true;
+    const c = state.chat[id];
+    return String(need).split('+').every(n => {
+        if (n.startsWith('met_')) return state.met.includes(n.slice(4));
+        if (n === 'love') return !!c.love;
+        if (n.startsWith('stage')) return stageOf(c) >= Number(n.slice(5));
+        return !!c.flags[n];
+    });
+}
+function setFlag(id, flag) { if (flag) state.chat[id].flags[flag] = 1; }
+// 物語などの行。{ need, text } の形の行は、条件を満たすときだけ出す
+function linesOf(id, lines) {
+    return lines.filter(s => typeof s === 'string' || hasNeed(id, s.need)).map(s => lineStep(typeof s === 'string' ? s : s.text));
+}
+// 今届けられる一度きりの話の番号
+function onceAvail(id) {
+    const c = state.chat[id];
+    return (PEOPLE[id].once || []).map((e, i) => i).filter(i => !c.onceUsed.includes(i) && hasNeed(id, PEOPLE[id].once[i].need));
+}
+
+// ---------- 予定と物語 ----------
+
+function isHere(id, period = state.period) { return period < 3 && !!(PEOPLE[id].hours || [1, 1, 1])[period]; }
+function hoursText(id) { return PERIODS.filter((p, i) => i < 3 && isHere(id, i)).join('・'); }
+// 次に見られる物語の話。まだなら null
+function storyReady(id) {
+    const c = state.chat[id];
+    const ch = PEOPLE[id].story?.[c.story];
+    if (!ch || c.ex || state.engaged) return null;
+    if (ch.at === 'love') return c.love && c.fp >= STORY_LOVE_FP ? ch : null;
+    return stageOf(c) >= ch.at ? ch : null;
 }
 
 // ---------- 会話の記録 ----------
@@ -276,8 +336,14 @@ function chatTick() {
         const c = state.chat[id];
         const P = PEOPLE[id];
         if (c.talk === null) {
-            if (!c.love && !state.engaged && stageOf(c) >= 4 && t >= c.confessAt) {
+            const once = c.ex ? [] : onceAvail(id);
+            if (!c.love && !state.engaged && stageOf(c) >= 4 && (c.ex || c.story >= CONFESS_STORY) && t >= c.confessAt) {
                 deliver(id, c.ex ? 'reunion' : 'confess');
+                arrived.push(id);
+            } else if (t >= c.talkAt && once.length && Math.random() < ONCE_RATE) {
+                const i = once[rand(0, once.length - 1)];
+                c.onceUsed.push(i);
+                deliver(id, `once:${i}`);
                 arrived.push(id);
             } else if (t >= c.talkAt) {
                 let pools;
@@ -304,7 +370,52 @@ function chatTick() {
 function nextPeriod() {
     state.period = Math.min(3, state.period + 1);
     checkDate();
+    checkPlans();
     chatTick();
+}
+
+// 誘いの約束の時間を過ぎても行かなかった
+function checkPlans() {
+    state.plans = state.plans.filter(pl => {
+        if (now() <= (pl.day - 1) * 4 + pl.period) return true;
+        const c = state.chat[pl.id];
+        const P = PEOPLE[pl.id];
+        receive(pl.id, P.planMissed);
+        c.fp = Math.max(0, c.fp - PLAN_MISS_FP);
+        sys(pl.id, `${P.name}との約束に行かなかった。友好度が下がった`, 'down');
+        toast(`${P.name}との約束を破ってしまった`);
+        return false;
+    });
+}
+
+// 朝、誰かから誘いや頼みごとが届く
+function morningEvents() {
+    const msgs = [];
+    const open = state.met.filter(id => { const c = state.chat[id]; return !c.ex && !state.engaged && stageOf(c) >= 1; });
+    state.met.forEach(id => {
+        const c = state.chat[id];
+        if (c.want && state.day > c.want.until) {
+            c.want = null;
+            sys(id, '頼みごとの期限が過ぎた', 'down');
+        }
+    });
+    const inv = open.filter(id => state.chat[id].talk === null && PEOPLE[id].invites && !state.plans.some(p => p.id === id));
+    if (inv.length && Math.random() < INVITE_RATE) {
+        const id = inv[rand(0, inv.length - 1)];
+        deliver(id, `invites:${pickFrom(state.chat[id], id, 'invites')}`);
+        msgs.push(`${PEOPLE[id].name}から誘いが届いた`);
+    }
+    const ask = open.filter(id => !state.chat[id].want && PEOPLE[id].wants);
+    if (ask.length && Math.random() < WANT_RATE) {
+        const id = ask[rand(0, ask.length - 1)];
+        const c = state.chat[id];
+        const i = pickFrom(c, id, 'wants');
+        c.want = { i, until: state.day + WANT_DAYS };
+        receive(id, PEOPLE[id].wants[i][0]);
+        sys(id, `${ITEMS[PEOPLE[id].wants[i][1]].name}を頼まれた`, 'want');
+        msgs.push(`${PEOPLE[id].name}から頼みごとが届いた`);
+    }
+    return msgs;
 }
 
 // 約束の時間を過ぎてもデートに行かなかった
@@ -343,6 +454,8 @@ function sleep() {
     const g = Math.round(perkTotal('morning'));
     if (g > 0) { state.gold += g; msgs.push(`ミナの差し入れで ${g}G 浮いた`); }
     checkDate();
+    checkPlans();
+    msgs.push(...morningEvents());
     const f = festivalOf();
     if (f) {
         const got = festTalks();
@@ -383,11 +496,49 @@ function work() {
         });
         return;
     }
-    const place = DELIVERY_PLACES[rand(0, DELIVERY_PLACES.length - 1)];
-    toast(`${place}に荷物を届けた。報酬 ${pay}G`);
-    nextPeriod();
-    saveGame();
-    render();
+    runScene({ ...deliveryScene(pay), onEnd: () => { nextPeriod(); saveGame(); render(); } });
+}
+
+// 配達の途中の出来事。知り合いにばったり会うか、町の人の小さな出来事
+function deliveryScene(pay) {
+    const paid = { text: `配達の報酬 ${pay}G を受け取った。` };
+    const near = state.met.filter(id => !state.chat[id].ex && state.chat[id].bumpDay !== state.day && PEOPLE[id].bumps);
+    if (near.length && Math.random() < BUMP_RATE) {
+        const id = near[rand(0, near.length - 1)];
+        const c = state.chat[id];
+        const P = PEOPLE[id];
+        c.bumpDay = state.day;
+        const place = DELIVERY_PLACES[rand(0, DELIVERY_PLACES.length - 1)];
+        const [line, choices, like] = P.bumps[pickFrom(c, id, 'bumps')];
+        return {
+            who: id, place,
+            steps: [{ text: `${place}へ荷物を届けた帰り道、${P.name}とばったり会った。` }, {
+                speaker: P.name, text: fill(line),
+                choices: choices.map(ch => fill(ch[0])),
+                onChoice: (i) => {
+                    const liked = i === like;
+                    setFlag(id, choices[i][2]);
+                    addFp(id, liked ? FP.meetLike : FP.meetNormal);
+                    return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'うれしそう' : '' }, paid];
+                },
+            }],
+        };
+    }
+    const e = ERRANDS[pickIndex(state.used, 'errands', ERRANDS.length)];
+    return {
+        place: e.place,
+        steps: [...e.lines.map(lineStep), {
+            ...lineStep(e.ask),
+            choices: e.choices.map(ch => ch[0]),
+            onChoice: (i) => {
+                const [, text, got = {}] = e.choices[i];
+                const after = [];
+                if (got.gold) { state.gold += got.gold; after.push(`お礼に ${got.gold}G もらった。`); }
+                if (got.item) { state.items[got.item] = (state.items[got.item] || 0) + 1; after.push(`${ITEMS[got.item].name}をもらった。`); }
+                return [lineStep(text), ...after.map(t => ({ text: t })), paid];
+            },
+        }],
+    };
 }
 
 function meet(id) {
@@ -405,26 +556,26 @@ function lineStep(s) {
 
 function visit(id) {
     const c = state.chat[id];
-    if (state.period >= 3 || c.visitedDay === state.day) return;
+    if (state.period >= 3 || c.visitedDay === state.day || !isHere(id)) return;
     c.visitedDay = state.day;
     const P = PEOPLE[id];
-    const pool = c.ex ? 'exMeets' : c.love ? 'loveMeets' : 'meets';
-    const [line, choices, like] = P[pool][pickFrom(c, id, pool)];
     // 話のあとに、贈り物を渡す・想いを伝えるを選べる。どちらも一度ずつ
     const giftStep = (done = {}) => {
         const keys = Object.keys(state.items).filter(k => state.items[k] > 0 && !ITEMS[k].ring);
         const acts = [];
         if (canRing(id) && !done.ring) acts.push('ring');
         if (keys.length && !done.gift) acts.push('gift');
+        if (c.want && state.items[P.wants[c.want.i][1]] > 0 && !done.want) acts.push('want');
         if (canAsk(id) && !done.ask) acts.push('ask');
         if (c.love && !state.date && !done.date) acts.push('date');
         if (!acts.length) return [];
-        const label = { ring: '指輪を渡す', gift: '贈り物を渡す', ask: '想いを伝える', date: 'デートに誘う' };
+        const label = { ring: '指輪を渡す', gift: '贈り物を渡す', ask: '想いを伝える', date: 'デートに誘う', want: c.want ? `頼まれた${ITEMS[P.wants[c.want.i][1]].name}を渡す` : '' };
         return [{
             speaker: P.name, text: '……ほかに、何かある？',
             choices: [...acts.map(a => label[a]), 'そろそろ帰る'],
             onChoice: (i) => {
                 const a = acts[i];
+                if (a === 'want') return [...giveWant(id), ...giftStep({ ...done, want: 1, gift: 1 })];
                 if (a === 'gift') return [{
                     text: '何を渡そう？',
                     choices: [...keys.map(k => `${ITEMS[k].name}  残り${state.items[k]}`), 'やめておく'],
@@ -452,18 +603,81 @@ function visit(id) {
             },
         }];
     };
-    runScene({
-        who: id, place: P.place,
-        steps: [{
-            speaker: P.name, text: fill(line),
-            choices: choices.map(ch => fill(ch[0])),
+    const ch = storyReady(id);
+    let steps;
+    if (ch) {   // 物語の続き。見終わると話の数が進む
+        const n = c.story + 1;
+        const [line, choices, like] = ch.ask;
+        steps = [{ text: `ふたりの話 ${n}「${ch.title}」` }, ...linesOf(id, ch.lines), {
+            ...lineStep(line),
+            choices: choices.map(x => fill(x[0])),
             onChoice: (i) => {
                 const liked = i === like;
+                c.story = n;
+                setFlag(id, `story${n}`);
+                setFlag(id, choices[i][2]);
+                addFp(id, liked ? FP.storyLike : FP.storyNormal);
+                sys(id, `ふたりの話 ${n}「${ch.title}」`, 'story');
+                const tail = n >= STORY_COUNT ? [{ text: '市場に、約束の指輪が並ぶようになった。' }] : [];
+                return [{ ...lineStep(choices[i][1]), mark: liked ? 'うれしそう' : '' }, ...linesOf(id, ch.end || []), ...tail, ...giftStep()];
+            },
+        }];
+    } else {
+        const pool = c.ex ? 'exMeets' : c.love ? 'loveMeets' : 'meets';
+        const [line, choices, like] = P[pool][pickFrom(c, id, pool)];
+        steps = [{
+            speaker: P.name, text: fill(line),
+            choices: choices.map(x => fill(x[0])),
+            onChoice: (i) => {
+                const liked = i === like;
+                setFlag(id, choices[i][2]);
                 addFp(id, liked ? FP.meetLike : FP.meetNormal);
                 return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'うれしそう' : '' }, ...giftStep()];
             },
-        }],
+        }];
+    }
+    runScene({
+        who: id, place: P.place, steps,
         onEnd: () => { nextPeriod(); saveGame(); render(); if (ui.ending) showEnding(ui.ending); },
+    });
+}
+
+// 頼まれた品を渡す
+function giveWant(id) {
+    const c = state.chat[id];
+    const P = PEOPLE[id];
+    const [, key, thanks] = P.wants[c.want.i];
+    state.items[key] -= 1;
+    if (state.items[key] <= 0) delete state.items[key];
+    c.want = null;
+    setFlag(id, `gift_${key}`);
+    addFp(id, FP.want + FP.giftNormal);
+    sys(id, `頼まれた${ITEMS[key].name}を渡した`, 'up');
+    return [{ speaker: P.name, text: fill(thanks), mark: 'とてもうれしそう' }];
+}
+
+// 誘いの約束の場所へ出かける
+function goPlan(n) {
+    const pl = state.plans[n];
+    if (!pl || pl.day !== state.day || pl.period !== state.period) return;
+    const P = PEOPLE[pl.id];
+    const inv = P.invites[pl.i];
+    const [line, choices, like] = inv.talk;
+    state.plans.splice(n, 1);
+    runScene({
+        who: pl.id, place: inv.place,
+        steps: [...linesOf(pl.id, inv.lines), {
+            speaker: P.name, text: fill(line),
+            choices: choices.map(x => fill(x[0])),
+            onChoice: (i) => {
+                const liked = i === like;
+                setFlag(pl.id, choices[i][2]);
+                setFlag(pl.id, `inv${pl.i}`);
+                addFp(pl.id, liked ? FP.planLike : FP.planNormal);
+                return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'うれしそう' : '' }];
+            },
+        }],
+        onEnd: () => { sys(pl.id, `${P.name}と${inv.place}で過ごした`, 'love'); nextPeriod(); saveGame(); render(); },
     });
 }
 
@@ -488,6 +702,9 @@ function goDate() {
             choices: choices.map(ch => fill(ch[0])),
             onChoice: (i) => {
                 const liked = i === like;
+                setFlag(d.id, 'date');
+                setFlag(d.id, `date_${d.dest}`);
+                setFlag(d.id, choices[i][2]);
                 addFp(d.id, liked ? FP.dateLike : FP.dateNormal);
                 return [{ speaker: P.name, text: fill(choices[i][1]), mark: liked ? 'とてもうれしそう' : '' },
                     { text: `${P.name}と過ごす${S.name}の時間は、あっという間に過ぎていった。` }];
@@ -504,6 +721,7 @@ function giveGift(id, key) {
     if (state.items[key] <= 0) delete state.items[key];
     const fav = P.favs.includes(key);
     const fest = ITEMS[key].fest !== undefined;
+    if (!c.ex) setFlag(id, `gift_${key}`);
     const base = fav ? FP.giftFav : fest ? FP.giftFest : ITEMS[key].all ? FP.giftAll : FP.giftNormal;
     addFp(id, Math.round(base * (1 + perkTotal('gift'))));
     const text = c.ex ? P.giftLines.ex : (fav || fest || ITEMS[key].all) ? P.giftLines.fav : P.giftLines.normal;
@@ -545,8 +763,18 @@ function reply(id, idx) {
     } else if (key === 'plead') {
         if (idx === 0) breakUp(id);
         else { receive(id, theirText); c.talkAt = now() + rand(...TALK_GAP); }
+    } else if (String(key).startsWith('invites:')) {   // 誘いに乗ると、明日の約束になる
+        receive(id, theirText);
+        c.talkAt = now() + rand(...TALK_GAP);
+        if (idx === 0) {
+            const i = Number(String(key).split(':')[1]);
+            const period = P.invites[i].when;
+            state.plans.push({ id, i, day: state.day + 1, period });
+            sys(id, `明日の${PERIODS[period]}、${P.invites[i].place}で会う約束をした`, 'love');
+        }
     } else {
         const like = t[2];
+        setFlag(id, t[1][idx][2]);
         receive(id, theirText, idx === like ? { like: 1 } : {});
         c.talkAt = now() + rand(...TALK_GAP);
         addFp(id, idx === like ? FP.like : FP.normal);
@@ -586,10 +814,10 @@ function jealousy(newId) {
 
 function canRing(id) {
     const c = state.chat[id];
-    return c.love && !state.engaged && c.fp >= RING_FP && state.items.ring > 0;
+    return c.love && !state.engaged && c.story >= STORY_COUNT && state.items.ring > 0;
 }
 function ringOnSale() {
-    return !state.engaged && !state.items.ring && state.met.some(id => state.chat[id].love && state.chat[id].fp >= RING_FP);
+    return !state.engaged && !state.items.ring && state.met.some(id => state.chat[id].love && state.chat[id].story >= STORY_COUNT);
 }
 
 // 指輪を渡して一人に決める。ほかの恋人とは別れる
@@ -640,7 +868,9 @@ function askBreakUp(id) {
 
 function breakUp(id) {
     if (state.date?.id === id) state.date = null;
+    state.plans = state.plans.filter(p => p.id !== id);
     const c = state.chat[id];
+    c.want = null;
     const P = PEOPLE[id];
     receive(id, P.exBye);
     c.love = 0;
@@ -701,11 +931,16 @@ function renderTown() {
         const c = state.chat[id];
         const P = PEOPLE[id];
         const done = c.visitedDay === state.day;
-        const off = night || done;
+        const here = isHere(id);
+        const off = night || done || !here;
+        const story = !done && storyReady(id);
+        const want = c.want ? `・${ITEMS[P.wants[c.want.i][1]].name}を頼まれている` : '';
+        const sub = !night && !done && !here ? P.away : `${P.name}・${stageName(c, id)}${c.ex ? '・元恋人' : ''}${want}`;
+        const tail = done ? '今日は会った' : night ? '' : !here ? `${hoursText(id)}にいる` : story ? `${icon('star')}話がありそう` : '会いに行く';
         return `<button class="row-btn" data-visit="${id}" ${off ? 'disabled' : ''}>
             ${avatar(id)}
-            <span class="row-main"><span class="row-title">${esc(P.place)}</span><span class="row-sub">${esc(P.name)}・${esc(stageName(c, id))}${c.ex ? '・元恋人' : ''}</span></span>
-            <span class="row-tail">${done ? '今日は会った' : '会いに行く'}</span>
+            <span class="row-main"><span class="row-title">${esc(P.place)}</span><span class="row-sub">${esc(sub)}</span></span>
+            <span class="row-tail ${story && !off ? 'hot' : ''}">${tail}</span>
         </button>`;
     }).join('');
     const fest = festivalOf();
@@ -721,6 +956,16 @@ function renderTown() {
             ${go ? `<button class="big-btn love" id="btn-date">${icon('heart')}<span>デートに出かける</span></button>` : ''}
         </section>`;
     }
+    const planCards = state.plans.map((pl, n) => {
+        const inv = PEOPLE[pl.id].invites[pl.i];
+        const today = pl.day === state.day;
+        const go = today && pl.period === state.period;
+        const msg = `${today ? '今日' : '明日'}の${PERIODS[pl.period]}、${PEOPLE[pl.id].name}と${inv.place}で会う約束`;
+        return `<section class="card date-card">
+            <div class="date-main">${avatar(pl.id)}<span>${esc(msg)}</span></div>
+            ${go ? `<button class="big-btn love" data-plan="${n}">${icon('pin')}<span>約束の場所へ行く</span></button>` : ''}
+        </section>`;
+    }).join('');
     const inv = Object.keys(state.items).map(k => `<span class="chip">${esc(ITEMS[k].name)} <b>${state.items[k]}</b></span>`).join('');
     v.innerHTML = `
         <section class="card time-card">
@@ -729,7 +974,7 @@ function renderTown() {
             ${fest ? `<div class="fest-line">${icon('star')}<span>今日は${esc(fest.name)}。${esc(fest.desc)}</span></div>`
                 : `<div class="muted small">${esc(nf.name)}まで、あと${nf.day - state.day}日</div>`}
         </section>
-        ${dateCard}
+        ${dateCard}${planCards}
         ${night ? `<button class="big-btn primary" id="btn-sleep">${icon('moon')}<span>眠って次の日へ</span></button>` : `
         <button class="big-btn primary" id="btn-work">${icon('box')}<span class="big-main"><span>配達の仕事</span><span class="big-sub">報酬 ${pay}G${fest ? '・祭りの日' : ''}</span></span></button>`}
         <h2 class="sec">${icon('pin')}会いに行く</h2>
@@ -743,6 +988,7 @@ function renderTown() {
     v.querySelector('#btn-work')?.addEventListener('click', work);
     v.querySelector('#btn-sleep')?.addEventListener('click', sleep);
     v.querySelector('#btn-date')?.addEventListener('click', goDate);
+    v.querySelectorAll('[data-plan]').forEach(b => b.addEventListener('click', () => goPlan(Number(b.dataset.plan))));
     v.querySelector('#btn-rest')?.addEventListener('click', rest);
     v.querySelector('#btn-shop').addEventListener('click', openShop);
     v.querySelectorAll('[data-visit]').forEach(b => b.addEventListener('click', () => visit(b.dataset.visit)));
@@ -771,10 +1017,9 @@ function renderConversation(v, id) {
     const P = PEOPLE[id];
     c.unread = 0;
     const st = stageOf(c);
-    const perk = perkValue(id);
     const t = talkData(id, c.talk);
     const logHtml = c.log.map(e => {
-        if (e.sys) return `<div class="sys sys-${e.kind}">${icon(e.kind === 'love' ? 'heart' : e.kind === 'ex' ? 'heartBroken' : e.kind === 'down' ? 'down' : 'up')}<span>${esc(e.sys)}</span></div>`;
+        if (e.sys) return `<div class="sys sys-${e.kind}">${icon({ love: 'heart', ex: 'heartBroken', down: 'down', story: 'star', want: 'gift' }[e.kind] || 'up')}<span>${esc(e.sys)}</span></div>`;
         const marks = [e.like ? `<span class="mark">${icon('star')}うれしそう</span>` : '', e.g ? `<span class="mark gold">${icon('coin')}${e.g}G 受け取った</span>` : ''].join('');
         return `<div class="msg ${e.me ? 'me' : 'them'}">${e.me ? '' : avatar(id, 'small')}<div class="bubble-wrap"><div class="bubble">${esc(e.text)}</div>${marks}</div></div>`;
     }).join('');
@@ -784,8 +1029,7 @@ function renderConversation(v, id) {
             ${avatar(id)}
             <div class="convo-info">
                 <div class="convo-name">${esc(P.name)}<span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c, id))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}</div>
-                <div class="gauge" role="progressbar" aria-label="次の段階まで" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(gauge(c) * 100)}"><span style="width:${gauge(c) * 100}%"></span></div>
-                <div class="convo-perk">${esc(P.perk.label)}: ${perk > 0 ? esc(P.perk.desc(perk)) : 'まだない'}</div>
+                <div class="convo-perk">${esc(P.role)}</div>
             </div>
             ${c.love && c.talk !== 'plead' && state.engaged !== id ? `<button class="icon-btn" id="btn-break" aria-label="別れを告げる">${icon('heartBroken')}</button>` : ''}
         </div>
@@ -808,14 +1052,23 @@ function renderPeople() {
         const st = stageOf(c);
         const perk = perkValue(id);
         const favs = P.favs.map((k, i) => st >= i + 1 || c.love ? esc(ITEMS[k].name) : '？？？').join('、');
-        const next = st < 4 ? `次の「${STAGES[st + 1].name}」まで あと ${STAGES[st + 1].fp - c.fp}` : state.engaged === id ? '婚約者' : c.love ? (c.fp >= RING_FP ? '指輪を渡せる' : `指輪を渡せるまで あと ${RING_FP - c.fp}`) : c.ex ? '仲が深まれば、何か届くかも' : '想いが届くかも';
+        const g = gauge(c);
+        const near = g < 0.34 ? 'まだ遠い' : g < 0.67 ? '半分ほど' : 'もう少し';
+        const next = st < 4 ? `次の「${STAGES[st + 1].name}」まで ${near}` : state.engaged === id ? '婚約者' : c.love ? (c.story >= STORY_COUNT ? '指輪を渡せる' : '') : c.ex ? '仲が深まれば、何か届くかも' : '想いが届くかも';
+        const ready = storyReady(id);
+        const nextCh = P.story?.[c.story];
+        const storyNote = c.story >= STORY_COUNT ? 'すべて見た' : ready ? '会いに行くと続きがありそう' : c.ex || state.engaged ? ''
+            : nextCh?.at === 'love' ? (c.love ? '恋人として仲を深めると続きがありそう' : '恋人になると続きがありそう') : '仲が深まると続きがありそう';
+        const titles = (P.story || []).slice(0, c.story).map(x => `「${x.title}」`).join('');
+        const want = c.want ? `${ITEMS[P.wants[c.want.i][1]].name}を頼まれている。${['今日まで', '明日まで', '明後日まで'][Math.max(0, Math.min(2, c.want.until - state.day))]}` : '';
         const hints = P.hints.slice(0, c.love ? P.hints.length : st);
         return `<article class="card person">
             <div class="person-head">${avatar(id, 'large')}<div><div class="person-name">${esc(P.name)}${c.love ? icon('heart', 'love-ic') : ''}</div><div class="muted">${esc(P.role)}</div></div></div>
             <div class="person-stage"><span class="stage ${c.love ? 'love' : ''}">${esc(stageName(c, id))}</span>${c.ex ? '<span class="stage ex">元恋人</span>' : ''}<span class="muted small">${esc(next)}</span></div>
-            <div class="gauge"><span style="width:${gauge(c) * 100}%"></span></div>
             <dl>
-                <dt>会える場所</dt><dd>${esc(P.place)}</dd>
+                <dt>会える場所</dt><dd>${esc(P.place)}・${esc(hoursText(id))}</dd>
+                <dt>ふたりの話</dt><dd>${c.story} / ${STORY_COUNT}${titles ? ` ${esc(titles)}` : ''}${storyNote ? `<br><span class="muted small">${esc(storyNote)}</span>` : ''}</dd>
+                ${want ? `<dt>頼みごと</dt><dd>${esc(want)}</dd>` : ''}
                 <dt>好きなもの</dt><dd>${favs}</dd>
                 <dt>${esc(P.perk.label)}</dt><dd>${perk > 0 ? esc(P.perk.desc(perk)) : '仲良くなると効く'}</dd>
             </dl>

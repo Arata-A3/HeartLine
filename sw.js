@@ -1,6 +1,6 @@
 // ページ類はネットワークを優先し、つながらないときだけ保存分を使う。
-const CACHE = 'heartline-v7';
-const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/data.js', 'js/version-history.js', 'version.json', 'icon.svg', 'manifest.webmanifest', 'img/mina.webp', 'img/seil.webp', 'img/lydia.webp', 'img/kai.webp'];
+const CACHE = 'heartline-v8';
+const FILES = ['./', 'index.html', 'css/style.css', 'js/app.js', 'js/data.js', 'js/stories.js', 'js/version-history.js', 'version.json', 'icon.svg', 'manifest.webmanifest', 'img/mina.webp', 'img/seil.webp', 'img/lydia.webp', 'img/kai.webp'];
 
 self.addEventListener('install', (e) => {
     e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

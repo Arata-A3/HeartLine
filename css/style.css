@@ -109,6 +109,8 @@ main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .row-sub { font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row-tail { flex: none; font-size: 13px; color: var(--accent); }
 .row-btn:disabled .row-tail { color: var(--muted); }
+.row-tail.hot { display: inline-flex; align-items: center; gap: 3px; font-weight: 700; }
+.row-tail .ic { width: 14px; height: 14px; }
 .love-ic { color: var(--love); fill: var(--love); width: 1em; height: 1em; }
 .inv { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
 .chip { padding: 3px 10px; border-radius: 99px; background: var(--panel2); font-size: 13px; }
@@ -164,6 +166,7 @@ main { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
 .sys .ic { width: 1.1em; height: 1.1em; }
 .sys-up .ic { color: var(--accent); }
 .sys-down .ic { color: var(--muted); }
+.sys-story .ic, .sys-want .ic { color: var(--accent); }
 .sys-love { background: var(--love); color: #fff; }
 .sys-ex { background: var(--ex); color: #fff; }
 .convo-foot { flex: none; display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-top: 1px solid var(--line); background: var(--panel); min-height: 64px; justify-content: center; }
